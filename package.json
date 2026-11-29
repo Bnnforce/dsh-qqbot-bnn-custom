@@ -24,7 +24,8 @@
     "PORTING.md",
     "SECURITY.md",
     "PRIVACY.md",
-    "THIRD-PARTY-NOTICES.md"
+    "THIRD-PARTY-NOTICES.md",
+    "templates/"
   ],
   "keywords": [
     "qqbot",
