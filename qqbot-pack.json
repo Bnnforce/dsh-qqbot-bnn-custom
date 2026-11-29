@@ -1,7 +1,7 @@
 {
   "name": "群聊玩法扩展",
   "author": "Bnnforce",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "群聊玩法扩展：积分经济、小店、点歌（本地曲库）、语音合成、卡片交互、人格切换、隐私保护",
   "homepage": "https://github.com/Bnnforce/dsh-qqbot-bnn-custom",
   "tags": [
@@ -27,5 +27,5 @@
   ],
   "testedWithPlugin": "1.13.29",
   "maxPluginVersion": "1.13.29",
-  "compatNote": "上游 1.13.25 已合并我们提交的 5 个修复（PR #88）；本地补丁已全部移除，不再需要 dist 补丁。"
+  "compatNote": "上游 1.13.29 已合并我们提交的 5 个修复（PR #88）；本地补丁已全部移除，不再需要 dist 补丁。"
 }

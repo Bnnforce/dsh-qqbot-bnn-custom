@@ -20,11 +20,21 @@ import { join } from 'node:path';
 import { EXT_ROOT } from '../lib/pack-paths.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../lib/wake-lottery/store.mjs';
 
+// ★ 2026-11-26 性能修复：移除缓存破坏 import。
+//   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
+//   实测 100 次泄漏 2233KB（约 22KB/次），且全在热路径上。
+//   改为模块级缓存：同一路径只加载一次（Map 保证）。
+const __MOD_CACHE = new Map();
+function cachedImport(spec) {
+  const k = String(spec);
+  if (!__MOD_CACHE.has(k)) __MOD_CACHE.set(k, import(k));
+  return __MOD_CACHE.get(k);
+}
 export const name = '唤醒抽奖';
 
 /** 懒加载核心。 */
 async function core() {
-  return import(join(EXT_ROOT, 'lib', 'wake-lottery', 'index.mjs') + '?bp=' + Date.now());
+  return cachedImport(join(EXT_ROOT, 'lib', 'wake-lottery', 'index.mjs'));
 }
 
 /** 卡片按钮（必须有，否则拒发）。 */

@@ -7,23 +7,21 @@
  * 默认只查“当前群”；群里所有人可查本群。查别的群需要主人权限（按群隔离，不混名单）。
  * 问“这是谁/谁是谁/群里有谁”时调用本工具；不要凭印象编名单。
  */
+import { dataRootOf } from '../lib/pure/envs.mjs';
 import { isOwnerEnv } from './lib/owner.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-function dataRootOf(env) {
-  return String(env?.dataRoot || env?.caps?.dataRoot || '').trim();
-}
+import { readJsonSafe } from '../lib/pure/atomic.mjs';
+
+
 function currentGid(env) {
   const scope = String(env?.peer?.scope ?? env?.peerScope ?? '');
   const id = String(env?.peer?.peerId ?? env?.peerId ?? env?.groupId ?? '').trim();
   return scope === 'group' && id ? id : '';
 }
-function readJson(p) {
-  try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; }
-}
 function loadGroups(root) {
-  const j = readJson(join(root, '.qqbot', 'groups.json'));
+  const j = readJsonSafe(join(root, '.qqbot', 'groups.json'));
   return j && typeof j === 'object' ? j : {};
 }
 function loadMembers(root, gid) {

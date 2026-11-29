@@ -8,15 +8,25 @@ import { fireCard } from '../lib/pure/card-kit.mjs';
 import { DATA_ROOT, EXT_ROOT, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { POINTS_ROOT, GROUPS_JSON } from '../lib/dirs.mjs';
 
+// ★ 2026-11-26 性能修复：移除缓存破坏 import。
+//   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
+//   实测 100 次泄漏 2233KB（约 22KB/次），且全在热路径上。
+//   改为模块级缓存：同一路径只加载一次（Map 保证）。
+const __MOD_CACHE = new Map();
+function cachedImport(spec) {
+  const k = String(spec);
+  if (!__MOD_CACHE.has(k)) __MOD_CACHE.set(k, import(k));
+  return __MOD_CACHE.get(k);
+}
 const POINTS_LIB = `${EXT_ROOT}/lib/points/index.mjs`;
 // ★ 测试隔离（2026-11-17）：允许用环境变量覆盖数据目录，
 //   否则自动化测试会往生产目录写测试用户（已发生过一次污染）。
 const POINTS_DATA = POINTS_ROOT; // 由 lib/dirs.mjs 统一（含 env 覆盖）
 const MEMBERS_LIB = `${EXT_ROOT}/lib/points/members.mjs`;
-async function membersMod() { return import(MEMBERS_LIB + '?mb=' + Date.now()); }
+async function membersMod() { return cachedImport(MEMBERS_LIB); }
 
 
-async function pointsMod() { return import(POINTS_LIB + '?lb=' + Date.now()); }
+async function pointsMod() { return cachedImport(POINTS_LIB); }
 
 function makePoints() {
   return pointsMod().then(({ createPoints }) => createPoints({

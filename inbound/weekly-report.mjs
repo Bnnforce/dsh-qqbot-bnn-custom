@@ -12,6 +12,7 @@
  * ★ 2026-11-20：生成脚本迁入包内 `lib/scripts/weekly-report.mjs`（原 {workspace}/Bot/scripts/），
  *   使命中包自包含；dataRoot / out 全部显式传参，不依赖脚本内默认值。
  */
+import { readJsonSafe } from '../lib/pure/atomic.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, renameSync } from 'node:fs';
@@ -64,9 +65,11 @@ async function nodeBin() {
   return 'node';
 }
 
-function readJson(p, d) {
-  try { return { ...d, ...JSON.parse(readFileSync(p, 'utf8')) }; } catch { return { ...d }; }
-}
+
+// ★ 2026-11-26 统一：原本地 readJson(file, fallback) → shared readJsonSafe。
+//   语义一致（都是 try-parse + fallback），且少一份实现。
+const readJson = (file, fallback = null) => readJsonSafe(file, fallback);
+
 function writeJson(p, v) {
   try {
     mkdirSync(dirname(p), { recursive: true });

@@ -11,7 +11,7 @@
  *   启动时仍先跑一次版本检查（行为不变）；引擎缺席时自动降级回自带定时器。
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { writeJsonAtomic } from '../lib/pure/atomic.mjs';
+import { writeJsonAtomic, readJsonSafe } from '../lib/pure/atomic.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,12 +24,9 @@ const OUT = join(EXT_DATA, 'version-guard.json');
 /** 降级用的原节律（仅当任务中心没接管时才生效）。 */
 const FALLBACK_MS = 60_000;
 
-function readJson(p) {
-  try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; }
-}
 function pkgVersion(paths) {
   for (const p of paths) {
-    const j = readJson(p);
+    const j = readJsonSafe(p);
     if (j?.version) return j.version;
   }
   return '';
@@ -45,7 +42,7 @@ function versions() {
     join(home, '.dsh/profiles/web/node_modules/@deepseek-ai/dsh/package.json'),
     `${process.env.PREFIX || '/data/data/com.dsharnessmobile.shell/files/usr'}/lib/node_modules/@deepseek-ai/dsh/package.json`,
   ]) || String(process.env.DSH_VERSION || '');
-  const pack = readJson(join(EXT_ROOT, 'qqbot-pack.json')) || {};
+  const pack = readJsonSafe(join(EXT_ROOT, 'qqbot-pack.json')) || {};
   return {
     qqbot,
     dsh,
@@ -107,7 +104,7 @@ async function checkMtimes(env) {
 
 export async function run(env) {
   const v = versions();
-  const pack = readJson(join(EXT_ROOT, 'qqbot-pack.json')) || {};
+  const pack = readJsonSafe(join(EXT_ROOT, 'qqbot-pack.json')) || {};
   /**
    * 兼容性判定（2026-11-23 新增「上限」检查）。
    *

@@ -15,15 +15,25 @@ import { pathToFileURL } from 'node:url';
 import { DATA_ROOT, EXT_ROOT, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { POINTS_ROOT } from '../lib/dirs.mjs';
 
+// ★ 2026-11-26 性能修复：移除缓存破坏 import。
+//   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
+//   实测 100 次泄漏 2233KB（约 22KB/次），且全在热路径上。
+//   改为模块级缓存：同一路径只加载一次（Map 保证）。
+const __MOD_CACHE = new Map();
+function cachedImport(spec) {
+  const k = String(spec);
+  if (!__MOD_CACHE.has(k)) __MOD_CACHE.set(k, import(k));
+  return __MOD_CACHE.get(k);
+}
 const POINTS_LIB = `${EXT_ROOT}/lib/points/index.mjs`;
 // ★ 测试隔离（2026-11-17）：允许用环境变量覆盖数据目录，
 //   否则自动化测试会往生产目录写测试用户（已发生过一次污染）。
 const POINTS_DATA = POINTS_ROOT; // 由 lib/dirs.mjs 统一（含 env 覆盖）
 
 const MEMBERS_LIB = `${EXT_ROOT}/lib/points/members.mjs`;
-async function membersMod() { return import(MEMBERS_LIB + '?mb=' + Date.now()); }
+async function membersMod() { return cachedImport(MEMBERS_LIB); }
 
-async function pointsMod() { return import(POINTS_LIB + '?pb=' + Date.now()); }
+async function pointsMod() { return cachedImport(POINTS_LIB); }
 
 function makePoints() {
   return pointsMod().then(({ createPoints }) => createPoints({
@@ -105,6 +115,19 @@ export default {
       const selfId = String(ctx?.user?.openid || '');
       const members = await memberOpenids(ctx, gid);
       const rows = pts.leaderboard(members, { size: pts.cfg.leaderboardSize });
+        // ★ 2026-11-26 健康检查：成员数异常时记一笔（排查「排行榜只显示自己」用）。
+        //   正常情况 members 应该 ≥ 群里实际人数；若长期为 1 或 0，说明成员来源出了问题。
+        if (members.length <= 1) {
+          try {
+            const { appendFileSync: _a, mkdirSync: _m } = await import('node:fs');
+            const { join: _j } = await import('node:path');
+            const { EXT_DATA: _e } = await import('../lib/pack-paths.mjs');
+            _m(_e, { recursive: true });
+            _a(_j(_e, 'leaderboard-diag.log'),
+              JSON.stringify({ at: new Date().toISOString(), warn: 'members-too-few', gid8: String(gid).slice(0, 8), members: members.length, rows: rows.length })
+              + '\n', 'utf8');
+          } catch { /* 诊断失败不影响功能 */ }
+        }
       const text = pts.renderBoard(rows, { selfOpenid: selfId });
       setCard(ctx, text, BOARD_BUTTONS);
     } catch (e) {

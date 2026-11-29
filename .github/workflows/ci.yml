@@ -1,8 +1,12 @@
 name: CI
 
-# 只做最低成本的自检：不装依赖、不联网下载包，纯语法检查。
-# 本仓库是「克隆下来就能用」的扩展包（纯 .mjs，无构建产物），
-# 语法错是最常见也最容易拦住的问题，所以 CI 只守这一条底线。
+# 四级渐进（方案 §10.5 #2）：
+#   ① 语法（node --check）—— 抓语法错
+#   ② 真实 import —— 抓 ReferenceError / 依赖闭包（🟢 级判据）
+#   ③ 元数据校验 —— qqbot-pack.json / package.json 版本一致
+#
+# 为什么必须加 ②：历史事故「文件都在、检查器全绿、实际一张卡片都加载不了」
+# 就是只用 node --check 造成的假绿（方案附录判据分级 🟡 → 🟢）。
 
 on:
   push:
@@ -15,51 +19,104 @@ permissions:
 
 jobs:
   syntax:
-    name: 语法检查（node --check）
+    name: 语法检查
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          # 不配置 cache：本项目不装依赖，没有 lockfile 可缓存
-
-      - name: 打印环境
-        run: |
-          node --version
-          npm --version
-
       - name: 对所有 .mjs 跑 node --check
         shell: bash
         run: |
           set -uo pipefail
           dirs="lib hooks commands tools inbound outbound botplay"
-          fail=0
-          count=0
+          fail=0; count=0
           for d in $dirs; do
-            if [ ! -d "$d" ]; then
-              echo "::error::缺少目录 $d"
-              fail=1
-              continue
-            fi
+            if [ ! -d "$d" ]; then echo "::error::缺少目录 $d"; fail=1; continue; fi
             while IFS= read -r -d '' f; do
               count=$((count + 1))
-              if ! node --check "$f"; then
-                echo "::error file=$f::语法检查失败"
-                fail=1
-              fi
-            done < <(find "$d" -type f -name '*.mjs' -print0)
+              if ! node --check "$f"; then echo "::error file=$f::语法检查失败"; fail=1; fi
+            done < <(find "$d" -type f -name "*.mjs" -print0)
           done
           echo "共检查 $count 个 .mjs 文件"
-          if [ "$count" -eq 0 ]; then
-            echo "::error::没有找到任何 .mjs 文件，检查目标可能写错了"
-            exit 1
-          fi
-          if [ "$fail" -ne 0 ]; then
-            echo "❌ 存在语法错误"
-            exit 1
-          fi
+          if [ "$count" -eq 0 ]; then echo "::error::没有找到任何 .mjs"; exit 1; fi
+          if [ "$fail" -ne 0 ]; then echo "❌ 存在语法错误"; exit 1; fi
           echo "✅ 语法全部通过（$count 个文件）"
+
+  metadata:
+    name: 元数据一致性
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: qqbot-pack.json 与 package.json 版本一致
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const pack = JSON.parse(readFileSync("qqbot-pack.json", "utf8"));
+            const pkg  = JSON.parse(readFileSync("package.json", "utf8"));
+            const bad = [];
+            if (!pack.version) bad.push("qqbot-pack.json 缺 version");
+            if (!pkg.version)  bad.push("package.json 缺 version");
+            if (pack.version !== pkg.version) bad.push("版本不一致: pack=" + pack.version + " pkg=" + pkg.version);
+            const min = pack.minPluginVersion;
+            const peer = pkg.peerDependencies && pkg.peerDependencies["@zaofan/dsh-qqbot"];
+            if (min && peer && peer !== (">=" + min)) bad.push("peer " + peer + " 与 minPluginVersion " + min + " 不一致");
+            if (!pack.minPluginVersion) bad.push("缺 minPluginVersion");
+            if (!pack.testedWithPlugin) bad.push("缺 testedWithPlugin");
+            if (bad.length) { for (const b of bad) console.error("::error file=qqbot-pack.json::" + b); process.exit(1); }
+            console.log("✅ 版本一致 v" + pack.version + " / channel " + min);
+          '
+
+  import:
+    name: 真实 import（🟢 级判据）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 核心 lib 必须能被真实 import
+        shell: bash
+        run: |
+          # 只 import「无外部依赖」的纯模块（silk-wasm 等可选依赖不装）
+          node --input-type=module -e '
+            const mustLoad = [
+              "./lib/pack-paths.mjs",
+              "./lib/pure/atomic.mjs",
+              "./lib/pure/envs.mjs",
+              "./lib/pure/errors.mjs",
+              "./lib/pure/lock.mjs",
+              "./lib/pure/time-utils.mjs",
+              "./lib/pure/card-kit.mjs",
+              "./lib/pure/card-format.mjs",
+              "./lib/pure/card-nav.mjs",
+              "./lib/pure/game-core.mjs",
+              "./lib/wake-lottery/index.mjs",
+              "./lib/wake-lottery/core.mjs",
+              "./lib/wake-lottery/store.mjs",
+              "./lib/wake-lottery/narrate.mjs",
+              "./lib/roam/core.mjs",
+              "./lib/memory/read.mjs",
+              "./lib/slang/store.mjs",
+              "./lib/points/index.mjs",
+            ];
+            let fail = 0;
+            for (const p of mustLoad) {
+              try {
+                const m = await import(p);
+                const n = Object.keys(m || {}).length;
+                if (n === 0) { console.error("::error::" + p + " 导出了 0 个符号"); fail = 1; }
+                else console.log("✅ " + p + " (" + n + " exports)");
+              } catch (e) {
+                console.error("::error file=" + p + "::import 失败: " + (e && e.message));
+                fail = 1;
+              }
+            }
+            if (fail) process.exit(1);
+            console.log("✅ 全部核心模块真实 import 通过");
+          '
