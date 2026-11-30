@@ -31,7 +31,8 @@ import { join } from 'node:path';
  * 只关心「本包真正会读」的环境变量。
  * 不列 DSH_SESSION_ID / DSH_WEB_URL 那类运行时内部变量 —— 对用户是噪音。
  */
-const ENV_RE = /^(QQBOT_DATA_ROOT|BNN_[A-Z_]+|DSH_(?:EVENT_ROOT|IMAGE_ROOT|PERSONA_ROOT|PLAYLIST_CACHE_ROOT|POINTS_ROOT|SHOP_ROOT|SONG_ROOT|TASK_CENTER|VOICE_SAMPLE_ROOT))$/;
+// ★ 2026-11-30：移除 SONG_ROOT / VOICE_SAMPLE_ROOT / PLAYLIST_CACHE_ROOT（语音与点歌功能已下线）
+const ENV_RE = /^(QQBOT_DATA_ROOT|BNN_[A-Z_]+|DSH_(?:EVENT_ROOT|IMAGE_ROOT|PERSONA_ROOT|POINTS_ROOT|SHOP_ROOT|TASK_CENTER))$/;
 
 const asJson = process.argv.includes('--json');
 const doFix = process.argv.includes('--fix');
