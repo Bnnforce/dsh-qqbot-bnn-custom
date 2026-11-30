@@ -17,6 +17,16 @@
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-11-30
+
+### 适配上游 @zaofan/dsh-qqbot 1.13.39
+
+- 版本钉死：min/max/testedWithPlugin 与 peerDependencies 全部 → 1.13.39
+- 上游 1.13.30-1.13.39 主要变化：turnEnd 的 ctx.rewrite() 从「静默失效」变为「真正生效」；QQ 专属提示不再注入非 QQ 会话（省约 2000 字/轮）；图片下载上限从 3 张放开
+- 排查结论：本包 8 个出站扩展使用 ctx.rewrite()，其中 55-sulk-prefix / 56-roam-clean 带幂等保护（开头已「哼」跳过 / 清洗后不脏跳过），60-split-bubbles 在 turnEnd 明确放行 ⇒ 无重复发送风险
+- 验证：preflight 6 项上游修复全在；全量回归通过
+
+
 ## [2.5.0] - 2026-11-29
 
 ### 性能修复 + 稳定性（R10）
