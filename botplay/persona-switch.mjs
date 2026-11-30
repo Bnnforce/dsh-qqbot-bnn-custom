@@ -2,8 +2,10 @@
 import { loadState, saveState, groupState, cooldownLeft, cooldownText, overlayReady } from '../lib/io/persona-switch.mjs';
 import { listPersonaChoices, normalizePersonaName, resolvePersonaName, composePrompt, readConfig, defaultPersona, scanPersonaFolder } from '../lib/io/persona-store.mjs';
 import { settingsUpdateUrl } from '../lib/dsh-api.mjs';
+import { resolveNs } from '../lib/instance-ns.mjs';
 
-const SETTINGS_NS = 'im-qqbot-2';
+// ★ 2026-11-30：改为动态发现实例名（原写死，换实例/多实例会串号）
+const SETTINGS_NS = resolveNs();
 const UPDATE_API = settingsUpdateUrl();
 import { navButtons, handleNavClick } from '../lib/pure/card-nav.mjs';
 

@@ -19,6 +19,7 @@
 import { composePrompt, readConfig } from '../lib/io/persona-store.mjs';
 import { settingsUpdateUrl } from '../lib/dsh-api.mjs';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
+import { resolveNs } from '../lib/instance-ns.mjs';
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -54,7 +55,8 @@ const FALLBACK_MS = 30000;
 export async function run(env) {
   const logger = env?.logger;
   const cfg = env?.config ?? {};
-  const ns = String(cfg.settingsNs || 'im-qqbot-2');
+  // ★ 2026-11-30：兜底改为动态发现实例名（原写死 'im-qqbot-2'）
+  const ns = String(cfg.settingsNs || resolveNs({ config: cfg }));
   let lastSent = String(cfg.groupPrompt ?? '').trim();
   let lastError = '';
 

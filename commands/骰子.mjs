@@ -23,6 +23,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { rollDice, resolveConfig, DEFAULT_CONFIG } from '../lib/pure/game-core.mjs';
 import { runGameCommand, dataRootOf } from '../lib/game-command.mjs';
+import { resolveNs } from '../lib/instance-ns.mjs';
 
 /** 读配置（失败回落默认，绝不让命令失效）。 */
 function loadCfg(root) {
@@ -47,8 +48,9 @@ async function loadBotplay() {
   return importPluginModule('features/botplay.js');
 }
 
+// ★ 2026-11-30：统一走 instance-ns（原兜底写死 'im-qqbot-2'）
 function nsOf(ctx) {
-  return String(ctx?.caps?.settingsNs ?? ctx?.settingsNs ?? ctx?.config?.settingsNs ?? 'im-qqbot-2').trim();
+  return resolveNs(ctx);
 }
 
 export default {

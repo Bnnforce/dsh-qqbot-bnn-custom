@@ -31,6 +31,8 @@ const MAP = new Map([
   ['抽签', 'fortune'],
 ]);
 
+import { resolveNs } from '../lib/instance-ns.mjs';
+
 async function loadBotplay() {
   try {
     const { importPluginModule } = await import('../lib/io/plugin-dist.mjs');
@@ -39,12 +41,8 @@ async function loadBotplay() {
 }
 
 function nsOf(ctx) {
-  return String(
-    ctx?.caps?.settingsNs
-    ?? ctx?.settingsNs
-    ?? ctx?.config?.settingsNs
-    ?? 'im-qqbot-2',
-  ).trim();
+  // ★ 2026-11-30：统一走 instance-ns（原兜底写死 'im-qqbot-2'）
+  return resolveNs(ctx);
 }
 
 export default {
