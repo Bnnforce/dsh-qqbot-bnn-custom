@@ -50,7 +50,7 @@
  * ── 失败关闭 ────────────────────────────────────────────────────────────────
  *   任何异常只 warn，绝不影响消息链路。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { writeJsonAtomic } from '../lib/pure/atomic.mjs';
 import { join } from 'node:path';
 import { DATA_ROOT, EXT_DATA } from '../lib/pack-paths.mjs';
@@ -102,9 +102,26 @@ function ensureConfigFile(logger, env) {
   } catch { /* 写失败不影响运行（用内存默认值） */ }
 }
 
-/** 读配置（每回合现读，改完即生效；失败回落默认）。 */
+/**
+ * 读配置。
+ *
+ * ★★ 2026-11-30 性能优化（每 5 秒一次同步读盘）：
+ *   这个函数被 tick（5 秒一次）和 pre-step 事件都调用，原来**每次都 readFileSync**。
+ *   实测日频 >> 万次，全是读同一份几百字节的配置。
+ *   改为按 mtime + size 做 2 秒缓存：
+ *     · 用户改配置 → mtime 变 → 下一次调用立即生效（最多晚 2 秒，无感知）
+ *     · 没改 → 复用上次解析结果，零 IO
+ *   ⚠️ 缓存键含 size，防止某些 FUSE 的 mtime 精度只到秒导致漏判。
+ */
+let __cfgCache = { key: '', cfg: null };
 function readConfig(logger, env) {
   const CONFIG_FILE = configFileOf(env);
+  let key = '';
+  try {
+    const st = statSync(CONFIG_FILE);
+    key = `${st.mtimeMs}:${st.size}`;
+    if (__cfgCache.cfg && key === __cfgCache.key) return __cfgCache.cfg;
+  } catch { /* 文件不存在 → 走下面的兜底 */ }
   try {
     const raw = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'));
     const cfg = mergeReasoningConfig(raw);
@@ -112,6 +129,7 @@ function readConfig(logger, env) {
       // 没配 provider → 不启用模型统一（只留档位逻辑，但档位也依赖 provider）
       logger?.debug?.('[model-default] 未配置 provider，本回合跳过');
     }
+    __cfgCache = { key, cfg };
     return cfg;
   } catch {
     return mergeReasoningConfig(FIRST_RUN_CONFIG);

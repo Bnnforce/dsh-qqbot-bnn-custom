@@ -620,6 +620,22 @@ export async function run(env) {
   const disposers = [];
   let guarded = 0;
 
+  // ★★ 2026-11-30 性能优化（减少每 3 秒的无谓重活）：
+  //
+  //   这个 tick 每 3 秒跑一次，每次都要：
+  //     ① `agents.list()` 遍历全部 agent（本机 11 个）
+  //     ② 对每个没剪过的 agent 调 `agent.ctx.get('qqChannel')`
+  //     ③ 再取一次 `agent.ctx.tools`
+  //   主力路径其实是 `agent/created` 事件（已挂），轮询只是**兜底**。
+  //   而兜底轮询里 99% 的轮次「列表没变、全是 seen」⇒ 纯空转。
+  //
+  //   优化：记住上一次的**列表指纹**（长度 + 各 agent id 拼串）。
+  //   指纹没变且没有「未剪过的新 agent」⇒ 直接返回，不做任何 get()。
+  //   · 有新 agent（agent/created 漏了）→ 指纹变化 → 正常处理
+  //   · agent 被销毁重建 → id 变化 → 指纹变化 → 正常处理
+  //   语义不变（该剪的还是剪），只是省掉了重复的反射调用。
+  let lastListFp = '';
+  let lastAllSeen = false;
   const tick = () => {
     let list = [];
     try {
@@ -627,6 +643,21 @@ export async function run(env) {
     } catch {
       return;
     }
+
+    // 列表指纹：长度 + 每个 agent 的稳定标识（取 sessionId 或对象身份序号）
+    let fp = '';
+    try {
+      fp = String(list.length) + '|' + list.map((a) => {
+        try { return String(a?.session?.id ?? a?.session?.header?.id ?? a?.id ?? ''); } catch { return ''; }
+      }).join(',');
+    } catch { fp = ''; }
+
+    const allSeen = list.length === 0 || list.every((a) => a && seen.has(a));
+    // 指纹一致 + 没有未处理的新 agent ⇒ 无事可做，直接跳过（省掉全部反射）
+    if (fp && fp === lastListFp && allSeen && lastAllSeen) return;
+    lastListFp = fp;
+    lastAllSeen = allSeen;
+
     for (const agent of list) {
       if (!agent || seen.has(agent)) continue;
       let cwd = '';

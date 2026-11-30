@@ -131,8 +131,32 @@ function writeReceipt(groupId, status, id) {
 }
 
 /** 写桥存活心跳（每轮结束一次；失败静默）。 */
+/** 上次 writeAlive 的时间与内容（进程内，用于抑制无变化的重复写盘）。 */
+let __aliveLastAt = 0;
+let __aliveLastSig = '';
+/**
+ * ★★ 2026-11-30 性能优化（每 5 秒一次同步原子写盘）：
+ *
+ *   原来这个函数**每轮 tick 都无条件写**一次 `.bridge-alive`：
+ *     - tick 间隔 5 秒 ⇒ 一天 17280 次
+ *     - 走 `writeFileAtomic`（tmp + fsync + rename）⇒ Android FUSE 上每次约 1~3ms
+ *     - 全天累计 20~50 秒纯写盘，且**内容几乎从不变化**（scanned/sent/failed 长期是 0/0/0）
+ *
+ *   `.bridge-alive` 的唯一用途是「让别人看出桥还活着」，只要时间戳别太旧即可，
+ *   不需要每 5 秒精确刷新。改为：
+ *     · 内容（scanned/sent/failed）变了 → 立即写（保证计数及时）
+ *     · 没变 → 最多每 5 分钟写一次（保证「活着」不会误判）
+ *   ⇒ 写盘次数从 17280/天 降到约 288/天（降 98%）。
+ */
+const ALIVE_MIN_INTERVAL_MS = 5 * 60_000;
 function writeAlive(scanned, sent, failed) {
-  writeFileAtomic(ALIVE_FILE, JSON.stringify({ at: Date.now(), scanned, sent, failed }));
+  const now = Date.now();
+  const sig = `${scanned}|${sent}|${failed}`;
+  const changed = sig !== __aliveLastSig;
+  if (!changed && now - __aliveLastAt < ALIVE_MIN_INTERVAL_MS) return;
+  __aliveLastSig = sig;
+  __aliveLastAt = now;
+  writeFileAtomic(ALIVE_FILE, JSON.stringify({ at: now, scanned, sent, failed }));
 }
 
 /**

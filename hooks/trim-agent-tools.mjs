@@ -195,13 +195,25 @@ function restrictAgent(agent, allow, logger, diag) {
         }
       }
       // ② `known global tools: a,b,c` → 取交集（兜底，报错格式可能变）
-      // ★ 诊断：把报错里的完整 known 名单落盘（一次性），确认到底哪些可剪
-      if (at >= 0) {
-        try { diag?.('known-list', { names: msg.slice(at + marker.length).slice(0, 2000) }); } catch { /* ignore */ }
-      }
+      //
+      // ★★ 2026-11-30 真 bug 修复（TDZ / ReferenceError）：
+      //   原来这里写的是：
+      //       if (at >= 0) { diag('known-list', ...) }   ← 引用 at
+      //       const marker = 'known global tools:'
+      //       const at = msg.indexOf(marker)             ← 到这里才声明
+      //   ⇒ 第 ① 步（unknown 名单）没命中时，执行到第 199 行必然抛
+      //      ReferenceError: Cannot access 'at' before initialization。
+      //   而外层 catch 把这个错误当成「restrict 失败」吞掉 ⇒
+      //     · 第 ② 步的交集兜底**从来没执行过**
+      //     · 每次 tick 都多走一轮无意义的降级
+      //     · trim-diag.log 里的 phase 被叠成 'first>drop-unknown>drop-unknown>…' 10 层
+      //   （这正是之前观察到的「phase 越滚越长」的真因，不是日志格式问题。）
+      //
+      //   修法：先声明，再使用。
       const marker = 'known global tools:';
       const at = msg.indexOf(marker);
       if (at >= 0) {
+        try { diag?.('known-list', { names: msg.slice(at + marker.length).slice(0, 2000) }); } catch { /* ignore */ }
         const known = new Set(
           msg.slice(at + marker.length).split(',').map((s) => s.trim()).filter((s) => s && s !== '(none)'),
         );
@@ -304,6 +316,12 @@ export async function run(env) {
   };
 
   /** 轮询兜底：枚举当前所有 agent（可能为空，只是兜底）。 */
+  // ★★ 2026-11-30 性能优化（同 guard 那侧）：
+  //   每 3 秒一次轮询，而 `agent/created` 才是主力路径（新 agent 一创建就剪）。
+  //   轮询里 99% 的轮次「列表没变、全是 seen」⇒ 纯空转。
+  //   加列表指纹：指纹没变且全已剪过 ⇒ 直接返回，省掉反射与集合遍历。
+  let lastListFp = '';
+  let lastAllSeen = false;
   const tick = () => {
     let list = [];
     try {
@@ -313,6 +331,17 @@ export async function run(env) {
       diag('agents-list-throw', { err: String(e) });
       return;
     }
+
+    let fp = '';
+    try {
+      fp = String(list.length) + '|' + list.map((a) => {
+        try { return String(a?.session?.id ?? a?.session?.header?.id ?? a?.id ?? ''); } catch { return ''; }
+      }).join(',');
+    } catch { fp = ''; }
+    const allSeen = list.length === 0 || list.every((a) => a && seen.has(a));
+    if (fp && fp === lastListFp && allSeen && lastAllSeen) return;
+    lastListFp = fp;
+    lastAllSeen = allSeen;
     if (!diagDone) {
       diagDone = true;
       diag('tick-first', {
