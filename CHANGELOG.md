@@ -17,6 +17,59 @@
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-11-30
+
+### 主动性修复（主人要求「完善主动这一块」）
+
+查日志找出四处真实断点，全部有实测证据：
+
+**1. 无聊线被造物线彻底压死**
+
+`self-bored-task` 有 `if (createdToday(today)) return already-created-today`，
+而 `createdToday` 读的是 self-create 的 `lastDay`。造物每天一次且**每次 tick 都先写 lastDay**
+（哪怕只是 skip/frozen）⇒ 造物跑完，无聊整天失效。
+
+实测：`self-bored.log` 28 行**全是 boot，woken 恒为 0** —— 上线至今一次没工作过。
+
+无聊有自己的 dailyCap(2) + minGap(4h) + idleNeed(2h) 三重限制，跨线耦合属过度约束。
+已删除该耦合，并清理 `createdToday` / `createStateFile` 死代码。
+
+**2. 选群按文件系统顺序（冷群优先）**
+
+`readdirSync` 原始顺序导致首选 `group_268F79A5…`（11-24 后无消息）。改按最新消息日期降序。
+
+**3. 唤醒失败无重试**
+
+`woken` 日志有 `ret:"false", ok:false, workCount:3` —— 发现 3 件事却叫不醒。
+加三层韧性：同群重试一次 → 换群再试 → 记 `wake-fail` 并带体检结果。
+
+**4. 刹车一次，全天停摆**
+
+`canActNow` 不通过时也写 `lastDay: today` ⇒ 当天再不会重试造物，哪怕刹车两分钟就解除。
+已改为刹车分支**不写 lastDay**（刹车是瞬时状态）。
+
+**5. wakeTo 缺失诊断增强**
+
+`no-wakeTo` 实测命中 74 次，日志只有一个字符串。现在把 env/caps 键名与类型一起落盘。
+
+### 同时修复（本轮全量审查产出）
+
+- **气泡拆分生产从未生效**：上游 1.13.29 改 `isLastChunk` 默认值，而 transport 不传该字段 ⇒ 扩展每条都退出。改判 `phase === 'turnEnd'`
+- **人格切换生产不可用**：`overlayHookFile()` 用 `EXT_ROOT/hooks`，而 botplay 只从镜像加载 ⇒ `overlayReady()` 恒 false。加候选路径回落
+- **生活流跨天从不滚动 + GC 空转**：`rolloverIfNeeded` 零调用方；GC 正则匹配不到 `today.jsonl` 且不扫 `archive/`
+- **rollover 按首条记录命名**：积压时会把多天全塞进一个归档文件。改按记录日期分组
+- **weekly-report CLI 顶层副作用**：任何 import 都会生成周报。包进 `main()` + main-guard
+- **risk-review 硬编码 `/sdcard/DSH`** + **Android 挂载别名导致工作区内写入被判高危**
+- `/随心配` `/取消配对` 指向已归档模块 → 下线；`botplay-events` 4 条孤儿登记 → 清理
+
+### 测试
+
+- `check-syntax` 257/257
+- `mock-life-stream` 108/108（**新增积压拆分用例**）
+- `mock-split-bubbles` 通过（用例改为验证新语义）
+- `mock-r9-risk` 39/39
+- 实跑：bored 首次真正触发（`woken:1`）、createOnce 正常唤醒（`ret:true`）
+
 ## [2.5.1] - 2026-11-30
 
 ### 适配上游 @zaofan/dsh-qqbot 1.13.39
