@@ -25,6 +25,44 @@ const RULES_DIR = join(PERSONA_ROOT, '规则');
 const CARDS_DIR = join(PERSONA_ROOT, '角色卡');
 const OUT = join(EXT_DATA, 'persona-lint.json');
 const MARKERS = ['P0', 'P0M', 'P0O', 'P0C', 'P0R', 'P0G', 'P0T', 'P1Q'];
+
+/**
+ * ★ 2026-11-29 新增：角色卡基线（防造物改坏）
+ *
+ * 背景：造物白名单实际允许她改任何文件（isEditable 只挡 '..'），
+ *   包括刚校准过的角色卡。她更熟悉的写法是"温柔女友"版，
+ *   一旦改回去，42 条示例和 37/15/17/13/10/2 的配比就散了。
+ *
+ * 这里不阻止她改（那是 R9 的设计），只做**偏离检测**：
+ *   · 示例条数掉下 30 → 说明被大幅删改
+ *   · 核心词消失 → 说明关键段落被删
+ *   · 文件骤缩 → 说明被截断
+ * 偏离写进 persona-lint.json 的 cardBaseline 字段，供事后复查。
+ */
+const CARD_BASELINE = Object.freeze({
+  minExamples: 30,          // 当前 42
+  minBytes: 6000,           // 当前约 10KB
+  mustHave: ['神的女儿', '第零律者', '七个手段', '轻是盔甲'],
+});
+
+/** 检查角色卡是否偏离基线。 */
+export function checkCardBaseline(cardText) {
+  const text = String(cardText || '');
+  if (!text) return { ok: false, reason: 'card-empty', deviations: ['角色卡为空'] };
+  const deviations = [];
+  const examples = (text.match(/^\*\*群友\*\*/gm) || []).length;
+  if (examples < CARD_BASELINE.minExamples) {
+    deviations.push('示例从 42 条掉到 ' + examples + ' 条');
+  }
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes < CARD_BASELINE.minBytes) {
+    deviations.push('字节从约 10KB 缩到 ' + bytes);
+  }
+  for (const w of CARD_BASELINE.mustHave) {
+    if (!text.includes(w)) deviations.push('缺失「' + w + '」');
+  }
+  return { ok: deviations.length === 0, examples, bytes, deviations };
+}
 /** 降级用的原节律（仅当任务中心没接管时才生效）。 */
 const FALLBACK_MS = 120_000;
 
@@ -46,6 +84,14 @@ function lint(env) {
     const cardsText = readDirText(CARDS_DIR);
     const missing = MARKERS.filter((m) => !new RegExp(`(^|[^A-Z0-9])${m}([^A-Z0-9]|$)`).test(rulesText));
     const cardCount = cardsText ? readdirSync(CARDS_DIR).filter((f) => f.endsWith('.md') && !f.includes('.bak')).length : 0;
+    // ★ 2026-11-29：角色卡基线偏离检测（只告警，不阻断、不改文件）
+    let cardBaseline = null;
+    try {
+      const firstCard = readdirSync(CARDS_DIR)
+        .filter((f) => f.endsWith('.md') && !f.includes('.bak'))
+        .sort()[0];
+      if (firstCard) cardBaseline = checkCardBaseline(readFileSync(join(CARDS_DIR, firstCard), 'utf8'));
+    } catch { /* ignore */ }
     const row = {
       timestamp: new Date().toISOString(),
       roots: { rules: RULES_DIR, cards: CARDS_DIR },
@@ -53,7 +99,8 @@ function lint(env) {
       chars: { rules: rulesText.length, cards: cardsText.length },
       cards: cardCount,
       emptyCards: cardCount === 0,
-      status: missing.length || cardCount === 0 ? 'warn' : 'ok',
+      cardBaseline,
+      status: missing.length || cardCount === 0 || (cardBaseline && !cardBaseline.ok) ? 'warn' : 'ok',
     };
     const sig = JSON.stringify([row.missing, row.cards, row.emptyCards]);
     if (sig !== lastSig) {

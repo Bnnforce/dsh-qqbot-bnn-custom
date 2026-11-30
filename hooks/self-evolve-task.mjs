@@ -141,17 +141,63 @@ export async function run(env) {
         return;
       }
 
-      // ⑤ ★ R9：加载 Feedback（独立审查者）
-      //    逻辑在插件侧 evolution-feedback.js，
+      // ⑤ ★ R9/R10：加载 Feedback（独立审查者）+ 评测器共同进化
+      //    逻辑在插件侧 evolution-feedback.js / feedback-evolve.js，
       //    按**依赖注入**传给 evolveOnce（插件侧不直接 import，保住静态断言）。
+      //
+      //    ★ 2026-11-29 接入 feedback-evolve（方案 §10.1 #4 / §10.3 #2）：
+      //      原实现只用 reviewProposal（固定标准）→ 她会学会讨好评测器。
+      //      现在叠加 feedback-evolve 的隐藏检查项 + 动态收紧：
+      //        baseReview（evolution-feedback）先过一遍 →
+      //        reviewWithEvolution（隐藏 holdout + 通过率调严格度）再过一遍
+      //      只有两者都通过才放行。加载失败 → 退回原 reviewProposal（失败关闭）。
       let reviewProposal = null;
       try {
         const FB = await import(`file://${PLUGIN_DIR}/lib/persona/r4/evolution-feedback.js`);
+        const FE = await import(`file://${PLUGIN_DIR}/lib/persona/r4/feedback-evolve.js`).catch(() => null);
+
         if (typeof FB.reviewProposal === 'function') {
           const facts = readSelfFile(FACTS_FILE);
           const reflections = readSelfFile(REFLECT_FILE);
-          reviewProposal = (proposal) => FB.reviewProposal(proposal, { facts, reflections });
-          diag('feedback-loaded', { factsChars: facts.length, reflChars: reflections.length });
+          const stateDir = PLUGIN_STATE_DIR;
+
+          reviewProposal = async (proposal, ctx = {}) => {
+            // ① 基础审查（原逻辑，不动）
+            const base = await FB.reviewProposal(proposal, { facts, reflections });
+
+            // ② 评测器共同进化（有就叠加，没有就不影响）
+            if (FE && typeof FE.reviewWithEvolution === 'function') {
+              try {
+                const text = typeof proposal === 'string'
+                  ? proposal
+                  : JSON.stringify(proposal ?? {});
+                const evolved = FE.reviewWithEvolution({
+                  stateDir,
+                  text,
+                  meta: { facts: ctx?.facts ?? facts, reflections: ctx?.reflections ?? reflections },
+                  baseReview: base,
+                });
+                if (evolved) {
+                  // 任一不通过即驳回；evolved 若给 reasons 就合并
+                  const ok = evolved.ok === true && base?.ok !== false;
+                  return {
+                    ok,
+                    reasons: [...(base?.reasons || []), ...(evolved?.reasons || [])],
+                    verdict: ok ? (evolved?.verdict || base?.verdict) : 'reject',
+                  };
+                }
+              } catch (e) {
+                diag('evolve-review-failed', { err: e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120) });
+              }
+            }
+            return base;
+          };
+
+          diag('feedback-loaded', {
+            factsChars: facts.length,
+            reflChars: reflections.length,
+            evolve: Boolean(FE && typeof FE.reviewWithEvolution === 'function'),
+          });
         }
       } catch (e) {
         diag('feedback-missing', { err: e instanceof Error ? e.message.slice(0, 100) : String(e).slice(0, 100) });
