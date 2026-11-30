@@ -99,6 +99,46 @@ const RULES = [
     test: (l) => /^(?:im-qqbot[\w-]*|caps\.[a-zA-Z]+|ctx\.[a-zA-Z]+)$/.test(l),
     why: '内部标识符独占一行',
   },
+
+  // ── 2026-11-30 新增：规则复述与静默判断外泄（P0T 违规）──────────────
+  //
+  //   真机事故：群友连发几张图没点名，她在群里连发三条：
+  //     「群友只发表情或图片、没有点名叫我时，按群里的规矩我不该插话，
+  //       所以这几条我就安静地看着。」
+  //     「如果那张图里有什么想让我看的，喊我一声就行。」
+  //
+  //   把内心判断流程说了出来，群友一眼看出"她被规则管着"，人格当场破掉。
+  //   P0T 明文禁止（不输出思考过程/静默判断），但那是软约束，模型偶尔会飘，
+  //   所以出站必须有硬闸兜底。
+  //
+  //   kind='sentence'：按句切分后逐句判，命中只删那一句，保留其余内容。
+  //   （不能整条丢——那句话可能和有用信息混在一个气泡里。）
+  {
+    id: 'rule-recite',
+    kind: 'sentence',
+    test: (s) =>
+      /按.{0,8}(规矩|规则|守则|设定|要求|指示)/.test(s) ||
+      /(依照|根据|按照).{0,8}(规矩|规则|守则|设定)/.test(s),
+    why: '复述内部规则',
+  },
+  {
+    id: 'silence-explain',
+    kind: 'sentence',
+    test: (s) =>
+      /我(就)?(不该|不应该|不能|不便|不好)(插话|说话|回复|开口|接话|出现|打扰)/.test(s) ||
+      /我(就)?不该(回复|说话|出声)/.test(s) ||
+      /所以(这|那)?(几)?(条|句)?我就(安静|默默|静静)/.test(s) ||
+      /我就(安静|默默|静静)地?(看着|待着|旁观)/.test(s),
+    why: '解释自己为何沉默',
+  },
+  {
+    id: 'meta-obedience',
+    kind: 'sentence',
+    test: (s) =>
+      /(我的|按我的)(设定|配置|规则|人格卡)/.test(s) ||
+      /^(作为|身为)(一个)?(bot|机器人|助手|AI|人工智能|语言模型)/i.test(String(s).trim()),
+    why: '自我机制暴露',
+  },
 ];
 
 /**
@@ -137,6 +177,34 @@ export function processLine(line) {
       hits.push(rule.id);
     }
   }
+  // sentence 规则（2026-11-30）：按句切，命中只删该句，保留其余
+  if (out) {
+    const parts = out.split(/(?<=[。！？!?])/).filter((x) => x.length >= 0);
+    // ⚠️ 不能要求 parts.length > 1：整行就是一句泄漏时（最常见的情况）
+    //    parts.length === 1，那样永远不会被检查 —— 真机事故就是这种单句形态。
+    if (parts.length >= 1) {
+      const kept = [];
+      let sentenceDropped = false;
+      for (const seg of parts) {
+        let kill = false;
+        for (const rule of RULES) {
+          if (rule.kind !== 'sentence') continue;
+          try {
+            if (rule.test(seg)) { kill = true; hits.push(rule.id); break; }
+          } catch { /* 单条规则异常不影响其它 */ }
+        }
+        if (kill) sentenceDropped = true;
+        else kept.push(seg);
+      }
+      if (sentenceDropped) {
+        const rebuilt = kept.join('').trim();
+        // 删完只剩空白/标点 → 整行丢弃（避免发出去一个空气泡）
+        if (!/[\u4e00-\u9fa5A-Za-z0-9]/.test(rebuilt)) return { drop: true, replaced: '', hits };
+        out = rebuilt;
+      }
+    }
+  }
+
   return { drop: false, replaced: out, hits };
 }
 
