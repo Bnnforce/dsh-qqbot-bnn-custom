@@ -32,7 +32,20 @@ export const name = 'her-taste-hint';
 
 /** A 类：问「她喜欢什么」。 */
 const TASTE_PATTERNS = [
-  /你(喜欢|爱|玩|听|看|吃)|你喜欢什么|你玩什么|你听什么|你看什么|你吃什么/,
+  // ★★ 2026-11-30 修正误判（原来会吃掉所有「你+动词」的句子）：
+  //
+  //   原写法：/你(喜欢|爱|玩|听|看|吃)|你喜欢什么|.../
+  //   「喜欢/爱」后面通常直接跟宾语，误判少；
+  //   但「玩/听/看/吃」是**高频普通动词**：
+  //     「你看一下能不能优化」「你看看插件」「你听听这个」都命中 ⇒ 注入无关提示。
+  //   实测：主人在 Web 工作区问「插件怎么优化」被误注入了一条「去调 her_taste」。
+  //
+  //   修法：把「高频动词」收紧为**必须带疑问/喜好宾语**才命中：
+  //     · 保留：你喜欢… / 你爱…（原样）
+  //     · 收紧：你(玩|听|看|吃) 必须后接 什么/啥/哪些/哪部/哪首/哪本 或与喜好相关的名词
+  /你(喜欢|爱)/,
+  /你(玩|听|看|吃)(的)?(什么|啥|哪些|哪部|哪首|哪本|哪个|哪款)/,
+  /你(玩|听|看|吃)的(歌|番|动画|游戏|书|剧|电影)/,
   /(推荐|说说|讲讲).{0,6}(歌|番|动画|游戏|书)/,
   /(最近|平时).{0,4}(在)?(听|看|玩)什么/,
   /最(喜欢|爱)的(歌|番|动画|游戏|书|食物|东西)|最(喜欢|爱)哪(部|首|个|本|款)/,
@@ -121,6 +134,30 @@ function hintFor(text) {
   return '';
 }
 
+/**
+ * ★★ 2026-11-30 真 bug 修复（注入漏到非 QQ 会话）：
+ *
+ *   这个 hook 挂在**全局** `agent/pre-step` 上，原来**完全不判断会话来源**。
+ *   后果：任何工作区的任何 agent 回合（Web 会话、命令行会话、子代理…）
+ *   只要用户那句话命中正则，就会被塞一条 `qqbot:her-taste-hint` 的 system-reminder。
+ *   实测：主人的 Web 工作区（/sdcard/DSH）问「插件怎么优化」时被误注入。
+ *
+ *   为什么必须修：
+ *     ① 那条提示会让模型去调 `her_taste` / `work_fact` —— 两个**只有 QQ 侧才注册**的工具；
+ *     Web 会话根本看不到它们，提示纯属误导。
+ *     ② 它还是误判触发（见下面 hintFor 的正则修正），叠加起来更糟。
+ *
+ *   判据（与 persona-group-overlay 同款，已验证）：
+ *     `agent?.ctx?.get('qqChannel')` 存在 ⇒ 这是 QQ 通道的会话。
+ *   拿不到就**不注入**（失败关闭：宁可少一条提示，也不能污染别的会话）。
+ */
+function isQqAgent(agent) {
+  try {
+    const ch = agent?.ctx?.get?.('qqChannel');
+    return Boolean(ch);
+  } catch { return false; }
+}
+
 export async function run(env) {
   const ctx = env?.ctx;
   if (!ctx?.on) return 'no-ctx';
@@ -129,6 +166,8 @@ export async function run(env) {
     const decision = await next();
     try {
       if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision;
+      // ★ 作用域闸门：只对 QQ 通道会话生效
+      if (!isQqAgent(payload?.agent)) return decision;
       if (alreadyHinted(decision)) return decision;
 
       const text = userTextOf(decision);
