@@ -48,6 +48,7 @@ export const GAMES = [
   { key: 'dice', eventId: 'dice', label: '🎲 骰子', desc: '每次 +1，每天 5 次', tag: '积分' },
   { key: 'board', eventId: 'points-board', label: '📊 排行榜', desc: '本群谁分最多', tag: '积分' },
   { key: 'lottery', eventId: 'wake-lottery', label: '🎁 唤醒抽奖', desc: '她留了盒子才能抽', tag: '积分' },
+  { key: 'pairing', eventId: 'pairing', label: '💞 结缘', desc: '抽一个群友，看看有没有缘', tag: '积分' },
   // ── 工具 ──
   { key: 'calendar', eventId: 'calendar', label: '🗓 日历', desc: '公历、农历、节气', tag: '工具' },
   { key: 'image', eventId: 'random-image', label: '🖼 来张图', desc: '随机一张', tag: '工具' },
