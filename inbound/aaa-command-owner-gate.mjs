@@ -46,10 +46,24 @@ export async function onInbound(ctx, next) {
     if (!BUILTIN.has(name)) return next(); // 扩展指令不拦
     if (ctx?.isOwner === true) return next(); // 只放行 主人 本人
 
+    // ═══ 2026-11-30 分流重构：命令道失败**必须告知**，不能静默 ═══
+    //
+    //   原来这里是 annihilate（静默丢弃）：非主人在群里打 /bot-model，
+    //   什么都不发生，用户只会以为「命令坏了」。
+    //   聊天道静默是对的（不该刷屏），命令道静默是错的（用户明确要求了动作）。
+    //
+    //   这里改成：回一句人格化的拒绝，然后不进 AI、不执行。
     try {
-      await ctx?.annihilate?.({ reason: `非主人使用内置指令 /${name}`, ownerAck: false });
-    } catch { /* ignore */ }
-    return; // 不执行、不进 AI、不回复
+      const say = typeof ctx?.emit === 'function'
+        ? ctx.emit.bind(ctx)
+        : (typeof ctx?.send === 'function' ? ctx.send.bind(ctx) : null);
+      if (say) {
+        await say('这个我可做不了主哦。');
+      } else {
+        await ctx?.annihilate?.({ reason: `非主人使用内置指令 /${name}`, ownerAck: false });
+      }
+    } catch { /* 投递失败也不放行 */ }
+    return; // 不执行、不进 AI
   } catch { /* ignore */ }
   return next();
 }

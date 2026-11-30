@@ -274,6 +274,17 @@ export async function onInbound(ctx, next) {
   if (cfg.enabled !== true) return next();
   if (String(ctx?.scope ?? '') !== 'group') return next();
 
+  // ═══ 2026-11-30 分流重构：命令道不走价值门 ═══
+  //
+  //   价值门判断的是「这句话值不值得接」，那是**聊天**的问题。
+  //   斜杠命令是用户明确要求执行动作，不该被「与当前话题无关」拦掉。
+  //   实测事故：/日历 被拦成 silent（enforce 模式下直接 annihilate）。
+  //
+  //   lane 由 aaa-command-router（链路第一个扩展）写入；
+  //   万一没拿到（ctx 冻结/旧版），这里再按文本兜底判一次。
+  const lane = ctx?.lane || (/^\s*[/／]/.test(String(ctx?.text ?? '')) ? 'command' : 'chat');
+  if (lane === 'command') return next();
+
   // ★ 铁律③：被 @ / 叫名字 → 无条件短路（不可调的产品底线）
   try {
     if (addressed(ctx)) return next();
