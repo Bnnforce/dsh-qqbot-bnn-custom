@@ -32,6 +32,17 @@ import { readSlang, renderInline } from '../lib/slang/store.mjs';
 
 export const name = 'slang-inline';
 
+/**
+ * 已注入指纹：gid → `${gid}:${sessionId}:${内容}`。
+ *
+ * ★ 2026-11-30：用来**抑制重复注入**。原来每轮都塞一遍黑话（约 57 字），
+ *   而黑话本几天才变一次 ⇒ 绝大多数轮次都是纯浪费。
+ *   现在内容与会话都没变就跳过；变了立刻重注入。
+ *
+ * 上限 200 条（群 × 会话的组合不会无限涨）。
+ */
+const injectedFp = new Map();
+
 function diag(tag, data) {
   try {
     const dir = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'data', 'dsh-anti-ai-persona');
@@ -77,6 +88,23 @@ export async function run(env) {
         if (txt.includes(marker)) return decision;
       }
 
+      // ★★ 2026-11-30 频率优化（原来**每轮都注入**）：
+      //
+      //   实测：注入文本约 57 字（6 条黑话），看起来不多，
+      //   但它**每一轮都重新塞一遍**，一天几百轮 = 几千次重复。
+      //   而黑话本的更新频率极低（人工整理，几天才动一次）。
+      //
+      //   改法：按 (gid + 内容指纹) 记「已经注入过且在会话里」，
+      //     · 内容没变 → **不再注入**（省掉这一整块）
+      //     · 内容变了   → 立即重新注入（新词照样生效）
+      //     · 换会话     → 重新注入（不同 sessionId 互不影响）
+      //
+      //   为什么不只看内容：同一个群可能同时有多个会话（主会话/子会话），
+      //   各自的上下文是独立的，不给新会话注入就会「它看不到黑话」。
+      const sid = String(payload?.agent?.session?.id || '');
+      const fp = `${gid}:${sid}:${inline}`;
+      if (injectedFp.get(gid) === fp) return decision;   // 同会话同内容 → 跳过
+
       decision.messages.push({
         role: 'user',
         id: `slang-inline-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -84,6 +112,8 @@ export async function run(env) {
           `<system-reminder>\n${marker}（本群自造的词，聊到就用，别解释）\n${inline}\n</system-reminder>` }],
         source: { kind: 'qqbot:slang-inline', form: 'instructions' },
       });
+      if (injectedFp.size > 200) injectedFp.clear();   // 防无界增长（群×会话组合有限，清一次可接受）
+      injectedFp.set(gid, fp);   // 记下「这个群的这个会话已经注入过这份内容」
       diag('INJECT', { gid: gid.slice(0, 8), count: list.length, chars: inline.length });
       return decision;
     } catch {
