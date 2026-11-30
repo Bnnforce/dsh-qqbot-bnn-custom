@@ -47,7 +47,6 @@ const DSH_HOME = process.env.DSH_HOME
 
 function stateFile() { return join(EXT_DATA, 'self-bored-state.json'); }
 function diagFile() { return join(EXT_DATA, 'self-bored.log'); }
-function createStateFile() { return join(EXT_DATA, 'self-create-state.json'); }
 
 function diag(event, extra = {}) {
   try {
@@ -143,14 +142,6 @@ function lastActivityAt(gid, nowMs) {
   } catch { return 0; }
 }
 
-/** 今天定时造物跑过没（避免连续两轮）。 */
-function createdToday(dateKey) {
-  try {
-    if (!existsSync(createStateFile())) return false;
-    const s = JSON.parse(readFileSync(createStateFile(), 'utf8'));
-    return s?.lastDay === dateKey;
-  } catch { return false; }
-}
 
 /**
  * 判断某个群现在该不该「无聊造物」。
@@ -177,8 +168,28 @@ function shouldBored(gid, state, cfg, nowMs) {
   const la = lastActivityAt(gid, nowMs);
   if (la > 0 && nowMs - la < idleNeed) return { yes: false, reason: 'group-active' };
 
-  // 今天定时造物已经跑过 → 不再重复
-  if (createdToday(today)) return { yes: false, reason: 'already-created-today' };
+  // ═══════════════════════════════════════════════════════════════════
+  // ★★ 2026-11-30 真 bug 修复（无聊线被造物线彻底压死）：
+  //
+  //   原来这里有一道 `if (createdToday(today)) return already-created-today`，
+  //   而 `createdToday` 读的是 **self-create 的 lastDay**。
+  //   造物是「每天一次」且**每次 tick 都会先把 lastDay 写成今天**（哪怕只是
+  //   skip / frozen），于是：造物一跑完 → 无聊整天不再触发。
+  //
+  //   实测证据：self-bored.log 共 28 行，**全是 boot，woken 恒为 0**，
+  //   它从上线到现在一次都没真正工作过。
+  //
+  //   为什么这是 bug 而不是设计：本文件头部的表说得很清楚 ——
+  //     | 定时（每天一次） | 不设 | 已经在跑 |
+  //     | **无聊（这个）** | **要限制** | 防刷屏、防半夜作妖 |
+  //   无聊有**它自己的 dailyCap(2) + minGap(4h) + idleNeed(2h)** 三重限制，
+  //   已经足够防刷屏；再叠一层「造物跑过就禁止」属于过度约束，
+  //   把「群里安静两小时她自己找事做」这条主动线整个关掉了。
+  //
+  //   ⇒ 解耦：**删掉这道跨线耦合**，让 bored 只受自己的三重限制约束。
+  //     若将来要防两条线同一天都动，正确做法是比它们各自的时间戳，
+  //     而不是用「今天有没有造物」这种粗粒度开关。
+  // ═══════════════════════════════════════════════════════════════════
 
   return { yes: true, reason: 'ready' };
 }
@@ -221,10 +232,27 @@ async function tick(env) {
   }
 
   // 找群
+  // ★★ 2026-11-30 排序修正：原来直接用 readdirSync 的**文件系统顺序**，
+  //   实测第一个被选中的是 `group_268F79A5…`（11-24 之后就没消息的冷群），
+  //   而真正活跃的群排在后面 —— 结果「无聊时找事做」跑去冷群自言自语。
+  //   改成**按最新消息日期降序**（纯文件名比较，无 statSync，与前文纪律一致）。
   let groups = [];
   try {
     const base = join(EXT_DATA, 'msg-archive');
-    if (existsSync(base)) groups = readdirSync(base).filter((d) => d.startsWith('group_'));
+    if (existsSync(base)) {
+      const scored = [];
+      for (const d of readdirSync(base)) {
+        if (!d.startsWith('group_')) continue;
+        let latest = '';
+        try {
+          const files = readdirSync(join(base, d)).filter((f) => f.endsWith('.jsonl')).sort();
+          latest = files.length ? files[files.length - 1] : '';
+        } catch { /* 这个群读不了就跳过 */ }
+        scored.push({ gid: d, latest });
+      }
+      scored.sort((a, b) => (a.latest < b.latest ? 1 : a.latest > b.latest ? -1 : 0));
+      groups = scored.map((x) => x.gid);
+    }
   } catch { /* ignore */ }
 
   if (!groups.length) {

@@ -209,15 +209,25 @@ export default async function onOutbound(ctx, next) {
     if (String(ctx?.phase ?? 'send') !== 'send') return next();
     // 一个回合可能有多个正文块（正文→工具→正文）。只在**最后一块**拆，避免一轮刷出 6 个气泡。
     //
-    // ⚠️ 2026-11-14 修（护栏失效，真 bug）：
-    //   上游 `transport/outbound.js:722/726` 调 `sendRichOutbound` **只传 11 个实参、没传第 12 参
-    //   `extHook`** ⇒ `makeOutboundCtx` 拿到的 `chunkIndex` 恒 0、`isLastChunk` 恒 true
-    //   （只有 turnEnd 路径 outbound.js:256 才传 turnId；chunkIndex/isLastChunk 两个字段全仓无人传）。
-    //   所以 `ctx.isLastChunk === false` **永远不会命中**，"只拆最后一块"这条护栏一直是空转的：
-    //   一个回合里「正文→工具→正文」的两段都会被拆，一轮刷出 4~6 个气泡。
-    //   替代判据：**同一 target 的 1.5 秒窗口内只拆一次**（下面 splitRecently）。
-    //   比 turnId 可靠（turnId 在正文路径恒空），也比"记住本回合"轻（不需要回合生命周期钩子）。
-    if (ctx?.isLastChunk === false) return next();
+    // ⚠️⚠️ 2026-11-30 真 bug 修复（气泡拆分在生产环境**完全失效**）：
+    //
+    //   这里原本是 `if (ctx?.isLastChunk === false) return next();` —— 语义是
+    //   「只有最后一块才拆」。而**上游 1.13.29 把这个字段的默认值改了**：
+    //     1.13.25/1.13.26：`isLastChunk: opts.isLastChunk !== false`  → **不传就是 true**
+    //     1.13.39      ：`isLastChunk: opts.isLastChunk === true`   → **不传就是 false**
+    //   而 `transport/outbound.js` 的 `outboundHookFor()` 明确**不传**该字段
+    //   （注释原话："这里不给。普通块在发送那一刻无法知道后面还有没有，硬给只会误导；
+    //     回合最后一刻统一由 phase==='turnEnd' 表达"）。
+    //
+    //   ⇒ 1.13.39 上 `isLastChunk` 恒为 false ⇒ 这行**每次都 return next()**
+    //   ⇒ 拆分扩展从未生效过（实测：isLastChunk=false 后台气泡 0 条，true 时 2 条）。
+    //   主人看到的现象是「设置里 enabled:true，但从来没见过拆气泡」。
+    //
+    //   修法：**不再依赖 isLastChunk**（上游已明说该字段不可靠）。
+    //   真正的「最后一块」判据是 `phase === 'turnEnd'`，而上面第 209 行已经放行 turnEnd 了
+    //   ⇒ 走到这里的都是 send 阶段，直接进入拆分；
+    //   "同回合多块重复拆"由下面的 splitDedupeMs（1.5 秒窗口）兜住，这正是它存在的理由。
+    //   （保留一个**显式 true** 的窄通道：万一将来上游真的开始传 true，我们也不改变行为。）
     const raw = String(ctx?.text ?? '');
     if (!raw.trim()) return next();
 

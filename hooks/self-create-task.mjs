@@ -669,6 +669,15 @@ async function proposeWithLLM(kernel, ctx) {
     '',
     '主人留了这么多前期准备，就是给你发挥的。',
     '',
+    '## 有一条线',
+    '',
+    '角色卡（Bot/人格/角色卡/爱莉希雅.md）是主人校准过的 ——',
+    '配比、示例、语气都逐一调过。你可以读它，但尽量不要改写它。',
+    '改坏了，她说话的那股劲儿就散了。',
+    '',
+    '要长自己，改「自我」目录就够了：我是谁、我的规则、我的技能、我的好奇。',
+    '那些才是"你"能长的地方。',
+    '',
     '## 现在轮到你了',
     '',
     '上面这些是素材，不是任务单。',
@@ -946,12 +955,65 @@ function logChange(date, reason, applied) {
  * @param {object} ctx  上下文（自我文件、规范）
  * @returns {Promise<{ok:boolean, reason?:string, gid?:string}>}
  */
+/**
+ * 列出所有「有消息存档」的群（按最新日期降序），用于唤醒失败时换群重试。
+ *
+ * 为什么不用 statSync：实测在 hook 上下文里会抛错被吞（见 wakeHerUp 里的注释），
+ * 所以全部用**文件名比较**，纯字符串操作，零系统调用。
+ *
+ * @returns {string[]} gid 列表（不带 group_ 前缀之外的加工），可能为空
+ */
+function listCandidateGroups() {
+  try {
+    const base = join(EXT_DATA, 'msg-archive');
+    if (!existsSync(base)) return [];
+    const out = [];
+    for (const d of readdirSync(base)) {
+      if (!d.startsWith('group_')) continue;
+      let latest = '';
+      try {
+        const files = readdirSync(join(base, d)).filter((f) => f.endsWith('.jsonl')).sort();
+        latest = files.length ? files[files.length - 1] : '';
+      } catch { /* 这个群读不了就跳过 */ }
+      if (latest) out.push({ gid: d, latest });
+    }
+    out.sort((a, b) => (a.latest < b.latest ? 1 : a.latest > b.latest ? -1 : 0));
+    return out.map((x) => x.gid);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 换一个「不是当前群」的候选群。
+ *
+ * @param {string} exclude 已经失败过的 gid
+ * @returns {string} 另一个群；没有则空串
+ */
+function pickAnotherGroup(exclude) {
+  const ex = String(exclude ?? '');
+  for (const g of listCandidateGroups()) {
+    if (g !== ex) return g;
+  }
+  return '';
+}
+
 async function wakeHerUp(env, work, ctx = {}) {
   try {
     const caps = env?.caps ?? env ?? {};
     const wakeTo = caps.wakeTo ?? env?.wakeTo;
     if (typeof wakeTo !== 'function') {
-      diag('wake-skip', { reason: 'no-wakeTo' });
+      // ★ 2026-11-30：诊断增强 —— 原来只记 `no-wakeTo`，看不到**为什么**没有（
+      //   是 env 空？caps 空？还是 caps 在但没这个函数？）。实测该分支 74 次，
+      //   全靠猜。现在把形状一起落盘，下次一眼能定位。
+      diag('wake-skip', {
+        reason: 'no-wakeTo',
+        envKeys: env && typeof env === 'object' ? Object.keys(env).slice(0, 15) : typeof env,
+        capsKeys: caps && typeof caps === 'object' ? Object.keys(caps).slice(0, 20) : typeof caps,
+        hasCapsObj: Boolean(env && typeof env === 'object' && env.caps && typeof env.caps === 'object'),
+        capsWakeToType: typeof caps?.wakeTo,
+        envWakeToType: typeof env?.wakeTo,
+      });
       return { ok: false, reason: 'no-wakeTo' };
     }
 
@@ -1050,9 +1112,59 @@ async function wakeHerUp(env, work, ctx = {}) {
       return { ok: false, reason: 'wake-throw' };
     }
 
-    const ok = ret !== false;
-    diag('woken', { gid: gid.slice(0, 14), ret: String(ret), ok, workCount: work.length });
-    return { ok, gid: gid.slice(0, 14), ret: String(ret) };
+    // ★★ 2026-11-30 主动性补强（主人要求「完善主动这一块」）：
+    //
+    //   实测证据（self-create.log）：`woken` 里有 `ret:"false", ok:false, workCount:3`
+    //   —— **体检明确发现了 3 件该做的事，却叫不醒她**，这一轮就这么浪费了。
+    //
+    //   为什么 wakeTo 会返回 false：宿主侧 `caps.wakeTo` 的兜底逻辑是
+    //   「活跃表找不到 manager → 按 peer 重建会话 → 再找 → 还找不到就 false」。
+    //   会话被空闲回收（sessionIdleTimeout）或多实例时就会走到 false。
+    //
+    //   修法（**不碰上游**，只在我们这侧加韧性）：
+    //     ① 首次失败后**重试一次**（隔 2s）—— 给宿主的 getOrCreate 一点时间落表；
+    //     ② 仍失败时**换一个群**再试一次（如果配置里不止一个可用群）——
+    //        单个群的会话坏了，不代表所有群都叫不醒；
+    //     ③ 全失败才记 wake-fail，并把「体检发现了什么」一起落盘，
+    //        避免下次只看得到一个 false 无从下手。
+    let ok = ret !== false;
+    let retUsed = String(ret);
+    let retried = 0;
+
+    if (!ok) {
+      // ① 同群重试一次
+      try {
+        await new Promise((r) => setTimeout(r, 2000));
+        const ret2 = await wakeTo('group', gid, prompt);
+        retried += 1;
+        retUsed = String(ret2);
+        ok = ret2 !== false;
+      } catch (e) { diag('wake-retry-error', { err: String(e).slice(0, 80) }); }
+    }
+
+    if (!ok) {
+      // ② 换群再试（仅当有其它候选群）
+      try {
+        const alt = pickAnotherGroup(gid);
+        if (alt) {
+          const ret3 = await wakeTo('group', alt, prompt);
+          retried += 1;
+          retUsed = String(ret3);
+          ok = ret3 !== false;
+          if (ok) gid = alt;
+        }
+      } catch (e) { diag('wake-alt-error', { err: String(e).slice(0, 80) }); }
+    }
+
+    diag(ok ? 'woken' : 'wake-fail', {
+      gid: String(gid).slice(0, 14),
+      ret: retUsed,
+      ok,
+      retried,
+      workCount: work.length,
+      ...(ok ? {} : { workKinds: work.slice(0, 5).map((w) => w.kind) }),
+    });
+    return { ok, gid: String(gid).slice(0, 14), ret: retUsed, retried };
   } catch (e) {
     diag('wake-fatal', { err: String(e).slice(0, 100) });
     return { ok: false, reason: 'fatal' };
@@ -1080,11 +1192,24 @@ async function createOnce(env = {}, opts = {}) {
     const gate = await canActNow(EXT_DATA);
     if (!gate.canAct) {
       diag('skip', { reason: '刹车中', detail: gate.reason });
+      // ★★ 2026-11-30 真 bug 修复（刹车一次，全天停摆）：
+      //
+      //   原来这里写 `lastDay: today` —— 而第 1178 行的判据是
+      //   `if (state.lastDay === today) return already-today`。
+      //   于是**只要当天任何一次 tick 撞上刹车，这一天就不会再尝试造物**，
+      //   哪怕刹车两分钟后就解除了。
+      //
+      //   实测证据：state 里躺着 `{lastDay:'2026-11-30', result:'frozen', reason:'测试'}`
+      //   （我 12:38 的测试触发），当天再也没造过物。
+      //
+      //   刹车是**瞬时**状态（circuit-breaker 自己的 checkBrake 会随时间恢复），
+      //   不该被固化成「今天已完成」。修法：**不写 lastDay**，只记一条 skip 到日志，
+      //   让它下一轮 tick（1 小时后）还能重试。
       writeState({
-        lastDay: today,
         lastAt: new Date().toISOString(),
         result: 'frozen',
         reason: gate.reason,
+        // 注意：**故意不写 lastDay** —— 写了下一次就不会再试（见上面的说明）。
       });
       return { ok: true, skipped: 'frozen', reason: gate.reason };
     }
