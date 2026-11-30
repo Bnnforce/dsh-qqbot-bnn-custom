@@ -24,6 +24,7 @@
 
 import { withClickerMention } from '../lib/pure/card-format.mjs';
 import { navButtons, handleNavClick } from '../lib/pure/card-nav.mjs';
+import { title, note, compose, bar } from '../lib/pure/card-theme.mjs';
 import { EXT_ROOT, DATA_ROOT } from '../lib/pack-paths.mjs';
 import { POINTS_ROOT } from '../lib/dirs.mjs';
 
@@ -81,14 +82,14 @@ function atOrName(ctx, openid, name) {
 
 /** 卡片正文：初始态。 */
 function idleText(ctx) {
-  return [
-    '## 💞 结缘',
-    '',
-    '今天还空着。要试试看，本群谁和你有缘吗？',
-    '',
-    '> 一人一天一次，抽到谁算谁。',
-    '> 缘分当天有效，明天可以再结。',
-  ].join('\n');
+  return compose([
+    title('💞', '结缘'),
+    compose([
+      '今天还空着。',
+      '**要试试看，本群谁和你有缘吗？**',
+    ]),
+    note('一人一天一次，抽到谁算谁'),
+  ]);
 }
 
 /** 初始态按钮。 */
@@ -119,21 +120,26 @@ function setCard(ctx, text, buttons) {
 function pairedText(ctx, rec, awardLine) {
   const me = atOrName(ctx, uidOf(ctx), nameOf(ctx));
   const other = atOrName(ctx, rec.target, rec.targetName);
-  const lines = [
-    '## 💞 结缘',
-    '',
-    `**${me}** ✕ **${other}**`,
-    '',
-    `> ${rec.tierLabel || '结缘'} · ${rec.score || 0}`,
-    '',
-    `「${rec.verdict || ''}」`,
+  const blocks = [
+    title('💞', '结缘'),
+    // ⚠️ 两个 <@openid> 并排会超宽（每个 35 字符），手机上必然折行错乱。
+    //   改成分行：发起人在上、对方在下，中间一个提示符。
+    compose([
+      `**${me}**`,
+      '💫 与你',
+      `**${other}**`,
+    ]),
+    // 档位 + 分数：一行给出「这段缘有多深」
+    `**${rec.tierLabel || '结缘'}**　${bar((Number(rec.score) || 0) / 99)}　${rec.score || 0}`,
+    rec.verdict ? `「${rec.verdict}」` : '',
   ];
-  if (rec.commonality) {
-    lines.push('', rec.commonality);
-  }
-  if (awardLine) lines.push('', awardLine);
-  lines.push('', '缘分当天有效。明天可以再结。');
-  return lines.join('\n');
+  if (awardLine) blocks.push(awardLine);
+  // 两条附注合并成一个引用块，避免连续两个 > 看起来碎
+  const tails = [];
+  if (rec.commonality) tails.push(rec.commonality);
+  tails.push('缘分当天有效，明天可以再结');
+  blocks.push(tails.map((t) => note(t)).join('\n'));
+  return compose(blocks);
 }
 
 /**

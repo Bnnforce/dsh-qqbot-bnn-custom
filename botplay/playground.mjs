@@ -33,6 +33,7 @@
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { runNav } from '../lib/pure/card-nav.mjs';
+import { title, note, compose } from '../lib/pure/card-theme.mjs';
 
 /**
  * 玩法清单（**唯一真相源**）。
@@ -77,22 +78,24 @@ function setCard(ctx, text, buttons = []) {
  * @returns {string}
  */
 export function renderPlaygroundText(games = GAMES) {
-  const lines = ['## 🎮 玩法', ''];
   const groups = new Map();
   for (const g of games) {
     const k = String(g.tag || '其他');
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(g);
   }
+  const blocks = [title('🎮', '玩法')];
   for (const [tag, list] of groups) {
-    lines.push(`**【${tag}】**`);
-    for (const g of list) {
-      lines.push(`· ${g.label.replace(/^\S+\s/, '')}　${g.desc}`);
-    }
-    lines.push('');
+    // 每类一个紧凑段落：类名 + 每个玩法一行（emoji 已含在 label 里）
+    const rows = list.map((g) => {
+      const label = String(g.label || '');
+      const name = label.replace(/^\S+\s*/, '');
+      return `${label.slice(0, label.length - name.length)}${name}　${g.desc}`;
+    });
+    blocks.push(`**${tag}**\n` + rows.join('\n'));
   }
-  lines.push('点下面的按钮进去玩。');
-  return lines.join('\n').trimEnd();
+  blocks.push(note('点下面的按钮直接进'));
+  return compose(blocks);
 }
 
 /**

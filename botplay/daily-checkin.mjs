@@ -12,6 +12,7 @@
 import { pathToFileURL } from 'node:url';
 import { DATA_ROOT, EXT_ROOT, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { POINTS_ROOT } from '../lib/dirs.mjs';
+import { title, note, compose, row } from '../lib/pure/card-theme.mjs';
 
 // ★ 2026-11-26 性能修复：移除缓存破坏 import。
 //   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
@@ -66,31 +67,25 @@ function btn(id, label, style = 1) {
  *   今天还能做什么（抽签/猜拳/骰子剩余）
  */
 function renderText(status, cfg) {
-  const lines = ['## 📅 每日签到', ''];
+  const signed = Boolean(status.signedToday);
+  const blocks = [
+    title(signed ? '✅' : '📅', '每日签到'),
+    // 两个最重要的数字：余额、连续天数
+    // 两行紧挨着（不用空行分隔），组成一个「数字区」
+    row('💰 余额', `**${status.balance}**`) + '\n' + row('🔥 连续', `**${status.totalDays}** 天`),
+    signed
+      ? '**今日已签**　明天再来'
+      : `**今日奖励 +${cfg.checkinPoints}**`,
+  ];
 
-  // 第一行：余额 + 连续天数（最重要的两个数）
-  lines.push(`💰 余额 **${status.balance}**　·　🔥 连续 **${status.totalDays}** 天`);
-
-  if (status.signedToday) {
-    lines.push('');
-    lines.push('**今日已签**　明天再来。');
-  } else {
-    lines.push('');
-    lines.push(`**今日奖励 +${cfg.checkinPoints}**`);
-  }
-
-  // 今天还能做什么
+  // 今天还能做什么（一行紧凑，不刷列表）
   const bits = [];
   if (!status.fortuneToday) bits.push('🎴 抽签');
   if (Number(status.remaining?.rps) > 0) bits.push(`✊ 猜拳 ×${status.remaining.rps}`);
   if (Number(status.remaining?.dice) > 0) bits.push(`🎲 骰子 ×${status.remaining.dice}`);
-  if (bits.length > 0) {
-    lines.push('');
-    lines.push('**今天还能：**');
-    lines.push(bits.join('　'));
-  }
+  if (bits.length > 0) blocks.push(note('今天还能：' + bits.join('　')));
 
-  return lines.join('\n');
+  return compose(blocks);
 }
 
 export default {
