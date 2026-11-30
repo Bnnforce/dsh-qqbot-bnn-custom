@@ -80,7 +80,9 @@ export function laneOf(ctx) {
 export async function onInbound(ctx, next) {
   try {
     const lane = laneOf(ctx);
-    // 标记写回 ctx：后续门控（owner-gate / interject-score / addressed-gate）据此让路
+    // 标记写回 ctx：后续门控（owner-gate 等）据此让路
+    // （原 interject-score 已于 2026-11-30 删除：功能与官方 value-score 重叠，
+    //   且那套关键词规则正是官方实测淘汰的方案，从未启用过。）
     try { ctx.lane = lane; } catch { /* 冻结对象时忽略，后面各自再判一次 */ }
 
     // ── chat 道：保留原有的「群聊没叫我不回」规则（P0G）
