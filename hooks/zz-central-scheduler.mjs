@@ -377,7 +377,35 @@ export async function run(env) {
     info(`[任务中心] 已为 ${seeded} 个间隔任务播种首次基准（本轮不触发；各 hook 启动时本就会自跑一次）`);
   }
 
+  /**
+   * ★★ 2026-11-30 journal 采样（治 63MB 膨胀）：
+   *
+   *   实测今日 10347 行里，4 个高频任务占了 8287 行（80%）：
+   *     trim-agent-tools   2531（3s 一次）
+   *     tool-security-guard 2531（3s 一次）
+   *     heartbeat-bridge   1613（5s 一次）
+   *     model-default      1612（5s 一次）
+   *   这些任务的 `ok` 行**每行内容几乎一样**（毫秒数微变），对排查几乎零价值，
+   *   但它们把 journal 顶到每天 4MB、30 天保留 ⇒ 稳定在 60MB+，还在涨。
+   *
+   *   采样规则：只对「已登记的高频任务」的 **ok 事件** 做 1/10 抽样；
+   *     · 失败（fail）/ 超时 / 启动 / 跳过 —— **一律照记**（这些才是要看的）
+   *     · 非高频任务 —— 一律照记
+   *   ⇒ 体积降约 80%，排查信息一条不少。
+   */
+  const NOISY_TASKS = new Set([
+    'ext-trim-agent-tools',
+    'ext-tool-security-guard',
+    'ext-heartbeat-bridge',
+    'ext-model-default',
+  ]);
+  let journalSampled = 0;
   const journal = (row) => {
+    // 只采「高频任务的 ok」——其余全记
+    if (row && row.event === 'ok' && NOISY_TASKS.has(String(row.taskId))) {
+      journalSampled += 1;
+      if (journalSampled % 10 !== 0) return; // 每 10 条只留 1 条
+    }
     appendJournal(paths, zonedParts(Date.now(), engine.config?.timezone).dayKey, row);
   };
 
