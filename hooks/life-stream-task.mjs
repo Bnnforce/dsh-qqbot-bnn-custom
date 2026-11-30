@@ -18,12 +18,21 @@ import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA } from '../lib/pack-paths.mjs';
 import { pickActivity } from '../lib/life-stream/pick.mjs';
 import { renderActivity } from '../lib/life-stream/render.mjs';
-import { appendLifeLog, recentKinds } from '../lib/life-stream/store.mjs';
+import { appendLifeLog, recentKinds, msSinceLastEntry } from '../lib/life-stream/store.mjs';
 
 const name = 'life-stream-task';
 
 /** 每小时一次。 */
 const FALLBACK_MS = 3600_000;
+
+/**
+ * 最小写入间隔：50 分钟。
+ *
+ * ★ 2026-11-30（D 项）：正常节律是 1 小时一条，但「启动即跑 + 引擎也立刻调」
+ *   会挨着写两条。留 10 分钟余量（60-50）既能挡住重复，又不会误杀正常节律
+ *   （引擎抖动导致 55 分钟就跑一次的合法情况仍然放行）。
+ */
+const MIN_GAP_MS = 50 * 60_000;
 
 /** DSH_HOME（插件数据根，用于读情绪状态文件，避免硬编码绝对路径）。 */
 const DSH_HOME = process.env.DSH_HOME
@@ -77,8 +86,25 @@ export async function run(env) {
       if (!groups.length) return;
 
       let wrote = 0;
+      let skipped = 0;
       for (const gid of groups) {
         try {
+          // ★★ 2026-11-30（D 项）：**最小间隔去重**。
+          //
+          //   实测事故：19:21:15 一条 rest、19:21:30 一条 idle_think，15 秒两条。
+          //   原因是本函数开头有 `await tick()`（启动即跑一次，为了补上错过的整点），
+          //   而任务中心引擎重启/热重载时也会立刻调一次 ⇒ 两次 tick 挨着执行，
+          //   各自写一条，日志里就成了「躺下了」紧跟着「懒得动」自相矛盾。
+          //
+          //   这里加一道**跨重启也有效**的闸门：读该群今天最后一条的时间戳，
+          //   距现在不足 MIN_GAP_MS 就跳过。
+          //   ✅ 不依赖内存状态 ⇒ 重启后仍然生效（内存去重对「重启即跑」无效）。
+          //   ⚠️ 只挡「太密」，不挡「正常的一小时一条」。
+          const sinceLast = msSinceLastEntry(gid, now);
+          if (sinceLast !== null && sinceLast < MIN_GAP_MS) {
+            skipped += 1;
+            continue;
+          }
           const recent = recentKinds(gid, 3);
           const hasHistory = recent.length > 0;
           const kind = pickActivity({ mood, hasHistory }, now, recent);
