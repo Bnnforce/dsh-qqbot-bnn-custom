@@ -1,0 +1,42 @@
+{
+  "name": "example",
+  "displayName": "示例场景",
+  "speaker": "她",
+  "version": 1,
+  "slots": [
+    {
+      "id": "morning",
+      "from": 6,
+      "to": 11,
+      "label": "清晨"
+    },
+    {
+      "id": "afternoon",
+      "from": 11,
+      "to": 17,
+      "label": "午后"
+    },
+    {
+      "id": "evening",
+      "from": 17,
+      "to": 22,
+      "label": "傍晚"
+    },
+    {
+      "id": "late_night",
+      "from": 22,
+      "to": 2,
+      "label": "深夜"
+    },
+    {
+      "id": "small_hours",
+      "from": 2,
+      "to": 6,
+      "label": "凌晨"
+    }
+  ],
+  "_notes": [
+    "name 必须与目录名一致或至少唯一可辨。",
+    "slots 可自定义；from/to 是左闭右开的小时区间，from > to 表示跨零点。"
+  ]
+}
