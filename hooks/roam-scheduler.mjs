@@ -190,9 +190,16 @@ export async function run(env) {
 
   logger?.info?.('[roam-scheduler] 启动：每小时检查一次是否该主动逛');
 
-  // ★ 临时测试通道：每 60 秒看一次 config.testNow，为 true 就立即触发一次，
-  //   然后把 testNow 写回 false（只触发一次，不会刷屏）。
-  const testTimer = setInterval(async () => {
+  // ★★ 2026-11-30 整合：测试通道**改为按需挂载**，不再无条件每 60 秒空转。
+  //
+  //   原来无论用不用，都会建一个 60 秒 setInterval 去轮询 config.testNow。
+  //   生产上这个标志几乎永远是 false ⇒ 一天 1440 次纯空转，且不属于任务中心管辖。
+  //
+  //   现在：**只有 config.testChannel === true 时才挂**（默认不挂）。
+  //   要用测试通道：在 roam 配置里加一行 "testChannel": true，重启生效；
+  //   用完删掉即可。这样既保留调试能力，又不留常驻空转。
+  const testTimer = (typeof resolveConfig === 'function' && resolveConfig().testChannel === true)
+    ? setInterval(async () => {
     try {
       const c = resolveConfig();
       if (c.testNow !== true) return;
@@ -227,9 +234,12 @@ export async function run(env) {
       logger?.info?.('[roam-scheduler] testNow=true → 立即触发一次');
       await tick(env);
     } catch { /* ignore */ }
-  }, 60 * 1000);
-  if (typeof testTimer.unref === 'function') testTimer.unref();
-  testTimers.push(testTimer);
+  }, 60 * 1000)
+    : null;
+  if (testTimer) {
+    if (typeof testTimer.unref === 'function') testTimer.unref();
+    testTimers.push(testTimer);
+  }
 
   registerWithFallback('roam-scheduler', () => tick(env), {
     env,
