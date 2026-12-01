@@ -293,7 +293,9 @@ async function thinkOnce(env = {}, opts = {}) {
   let text = null;
   let source = 'template';
   try {
-    text = await reflectWithLLM(env.kernel, facts);
+    // ★ 2026-12-01：env.kernel 上游一直没给（契约指向不存在的字段，已提 PR #105）。
+    //   这里按优先级兼容三种写法，PR 合并后自然走第一条。
+    text = await reflectWithLLM(env.kernel ?? env.ctx ?? env.caps?.kernel, facts);
     if (text) source = 'llm';
   } catch { /* ignore */ }
   if (!text) {

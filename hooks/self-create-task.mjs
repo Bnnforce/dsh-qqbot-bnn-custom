@@ -1252,7 +1252,10 @@ async function createOnce(env = {}, opts = {}) {
   if (opts.proposal) {
     proposal = opts.proposal;
   } else try {
-    proposal = await proposeWithLLM(env.kernel, ctx);
+    // ★ 2026-12-01：env.kernel 上游一直没给（契约指向不存在的字段，已提 PR #105）。
+    //   原来这里恒为 undefined ⇒ proposal 恒 null ⇒ 永远走 no-llm 分支。
+    //   按优先级兼容：env.kernel > env.ctx > caps.kernel（PR 合并后走第一条）。
+    proposal = await proposeWithLLM(env.kernel ?? env.ctx ?? env.caps?.kernel, ctx);
   } catch (e) {
     diag('llm-error', { err: String(e).slice(0, 120) });
   }
