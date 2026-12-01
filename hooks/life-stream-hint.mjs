@@ -26,7 +26,7 @@
  *   未命中 0 成本
  * ═══════════════════════════════════════════════════════════════════════════
  */
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
 import { join } from 'node:path';
 
@@ -69,21 +69,71 @@ function diag(tag, data) {
     const dir = join(EXT_DATA, 'life-stream');
     mkdirSync(dir, { recursive: true });
     appendLogRotating(join(dir, 'inject.log'),
-      JSON.stringify({ at: new Date().toISOString(), tag, ...data }) + '\n', 'utf8');
+      // ⚠️ 2026-12-01 修：第三参是 maxBytes，不是编码（原来传 'utf8' 导致永不轮转）
+      JSON.stringify({ at: new Date().toISOString(), tag, ...data }) + '\n', 256 * 1024);
   } catch { /* 日志失败不影响主链路 */ }
 }
 
-/** 取当前 agent 的群 id（与 slang-inline 同一套判定）。 */
+/**
+ * 取当前 agent 的群 id。
+ *
+ * ★★ 2026-12-01 修（子智能体审查发现：整条 hint 链路已失效）：
+ *
+ *   原来的判据只认「32 位 hex 群号」，但真实 session id 是 **UUID**
+ *   （如 `100d82d8-ed95-4dc9-add1-1e563d12946f`），`header.peerId` 又是空的
+ *   ⇒ gid 恒为 '' ⇒ 函数在 `if (!gid) return` 处直接退出。
+ *
+ *   实测证据：inject.log 9 天里 **49 次 BOOT、0 次 INJECT** ——
+ *   生活流素材注入从来没生效过一次。
+ *
+ *   修法：按优先级依次尝试
+ *     ① session id 里直接带群号（`group:XXXX` 形式，某些版本会这样）
+ *     ② header.peerId（32 hex）
+ *     ③ **查 session-groups.json 映射表**（UUID → groupId，这是真实路径）
+ *
+ * @param {object} agent
+ * @returns {string}
+ */
 function groupOf(agent) {
   try {
-    const cwd = String(agent?.session?.header?.cwd ?? '');
-    // QQ 群会话的 cwd 在 Bot 工作区；gid 从 session key 或 header 拿
     const key = String(agent?.session?.id ?? agent?.options?.sessionId ?? '');
+    // ① 老格式：session key 里带群号
     const m = key.match(/group[:/]?([0-9A-Fa-f]{32})/);
     if (m) return m[1];
+    // ② header 里直接给
     const g = String(agent?.session?.header?.peerId ?? agent?.options?.peerId ?? '');
     if (/^[0-9A-Fa-f]{32}$/.test(g)) return g;
-    return cwd ? '' : '';
+    // ③ 查映射表（UUID → groupId）——**这是当前真实路径**
+    if (key) {
+      const gid = lookupGroupBySession(key);
+      if (gid) return gid;
+    }
+    return '';
+  } catch { return ''; }
+}
+
+/**
+ * 从 session-groups.json 反查群号。
+ *
+ * 该文件由 botbox 维护（`{PERSONA_DATA_ROOT}/session-groups.json`），
+ * 结构：`{ "<sessionUuid>": { "groupId": "<32hex>", "updatedAt": <ms> } }`。
+ *
+ * 读失败/不存在都返回空串（hint 会静默跳过，不影响主链）。
+ *
+ * @param {string} sessionId
+ * @returns {string}
+ */
+function lookupGroupBySession(sessionId) {
+  try {
+    const home = String(process.env.DSH_HOME || join(process.env.HOME || '', '.dsh')).trim();
+    const root = String(process.env.BNN_PERSONA_ROOT || process.env.DSH_PERSONA_ROOT || '').trim()
+      || join(home, 'data', 'dsh-anti-ai-persona');
+    const f = join(root, 'session-groups.json');
+    if (!existsSync(f)) return '';
+    const all = JSON.parse(readFileSync(f, 'utf8')) || {};
+    const hit = all[sessionId];
+    const gid = String(hit?.groupId ?? '').trim();
+    return /^[0-9A-Fa-f]{32}$/.test(gid) ? gid : '';
   } catch { return ''; }
 }
 

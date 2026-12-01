@@ -245,7 +245,7 @@ export async function run(env) {
   const diag = (tag, data) => {
     try {
       const p = `${process.env.HOME || '/data/data/com.dsharnessmobile.shell/files/home'}/.dsh/data/dsh-anti-ai-persona/trim-diag.log`;
-      appendLogRotating(p, `${new Date().toISOString()} ${tag} ${JSON.stringify(data)}\n`, 'utf8');
+      appendLogRotating(p, `${new Date().toISOString()} ${tag} ${JSON.stringify(data)}\n`, 256 * 1024);
     } catch { /* ignore */ }
   };
 

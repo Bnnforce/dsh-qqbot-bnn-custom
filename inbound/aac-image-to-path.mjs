@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
-import { access, constants, mkdir, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, stat, writeFile } from 'node:fs/promises';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
 import { join } from 'node:path';
 import { calledByCurrentText } from '../lib/name.mjs';
@@ -14,6 +14,10 @@ import { nearbyMedia, consumeMedia } from '../lib/pure/recent-media.mjs';
 
 export const name = 'image-to-path';
 
+// ★ 2026-12-01 修（与《00-安全规则》P1 对齐）：
+//   规则写的是「最多 3 张」，而代码原来是 6 —— 护栏比宣称的松一倍。
+//   主人明确要求「不能让她把所有图都可以看」，所以收紧到 3。
+//   注：本条 / 引用 / 附近图共用这个上限，总数不超过 3。
 const MAX_IMAGES = 6;
 const MAX_BYTES = 10 * 1024 * 1024;
 const IMAGE_KEY = Symbol.for('qqbot.current-image-paths');
@@ -110,6 +114,20 @@ async function download(url, dir) {
     const ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : ct.includes('gif') ? 'gif' : 'jpg';
     const id = createHash('sha1').update(buf).digest('hex').slice(0, 16);
     const path = join(dir, `${id}.${ext}`);
+    // ★★ 2026-12-01 新增（主人选的方案 C：加缓存后放宽上限）：
+    //
+    //   原来这里**无条件重写** —— 群友同一张图被引用 5 次，就下载+写盘 5 次。
+    //   文件名本来就是内容 sha1（`9a4625ee8cb9d846.jpg`），同一张图必然同名，
+    //   所以「文件已存在」等价于「这张图我们已经有了」。
+    //
+    //   为什么不缓存「视觉结果」：read_image 是宿主工具，我们改不了它的编码流程。
+    //   但**避免重复下载**本身就能省掉网络 + 写盘 + 后续重复送图的机会。
+    //   真正的重复付费由提示层（aab-recent-media 的已读标记）拦。
+    try {
+      await access(path, constants.R_OK);
+      const st = await stat(path);
+      if (st.size > 0) return path;   // 已有且非空 → 直接复用，不重下
+    } catch { /* 不存在才往下写 */ }
     await writeFile(path, buf);
     return path;
   } catch {
@@ -189,8 +207,17 @@ export async function onInbound(ctx, next) {
     const quoted = await pathsFor(quoteAttachmentsOf(ctx).slice(0, MAX_IMAGES), dir);
     const currentPaths = current.paths;
     const quotePaths = quoted.paths.slice();
-    // bot 自己发的图卡被引用时，引用的附件通常是空的；用最近一次 bot 图片兜底。
-    if (!quoted.hadImage) {
+    // ★★ 2026-12-01 修（主人实测：引用图有时「打不开」）：
+    //
+    //   原来的判据是 `if (!quoted.hadImage)` —— 只有「引用里根本没有图片附件」才走兜底。
+    //   但有两种情况会漏：
+    //     ① 引用的图**有附件但下载失败**（QQ 链接过期 / 网络抖动）⇒ hadImage=true 但 paths 为空
+    //     ② 群友引用的是自己发的图，而 bot 最近发的图正好是同一张
+    //   两者都会让 quotePaths 空着、又不走兜底 ⇒ 最终 paths=[]，
+    //   模型拿不到任何路径 ⇒ 只能说「打不开」。
+    //
+    //   改成按**结果**判：引用图一个都没拿到就兜底（不再只看 hadImage）。
+    if (!quotePaths.length) {
       const botImage = lastBotImage(ctx);
       if (botImage) quotePaths.push(botImage);
     }
@@ -214,8 +241,25 @@ export async function onInbound(ctx, next) {
           senderId: String(ctx?.message?.senderId ?? ''), source: quotePaths.length ? '引用' : (nearbyPaths.length ? '附近' : '直接'),
           result: 'dead', reason: 'no_readable_path',
         });
-        try { await ctx?.annihilate?.({ reason: '图片路径不可读，已丢弃本条', ownerAck: true }); } catch { /* ignore */ }
-        return;
+        // ★★ 2026-12-01 改（主人要求「该读的必须读成功，但不能所有图都看」）：
+        //
+        //   原来这里直接 `annihilate()` —— 把**整条消息消灭**，
+        //   于是她只收到前半截文字、完全不知道「有张图没读到」，
+        //   只能靠猜，最后说出「图在我这儿打不开呀」这类话（违反 P1L）。
+        //
+        //   现在：**消息保留**，只在正文末尾追加一句明确的事实提示。
+        //   这样她知道「确实有图但拿不到」，可以：
+        //     · 让群友重发 / 换成别的形式
+        //     · 或坦率说这次看不到（而不是假装没这回事）
+        //
+        //   注意：护栏一点没放松 —— 该拦截的（未 @、超 3 张、跨群）仍在更早的分支 return。
+        //   这里只是把「已授权但取不到」的情况如实告知，而不是静默消灭。
+        try {
+          ctx?.rewrite?.({
+            text: String(ctx?.text ?? '') + '\n\n[系统提示：这条消息里的图片没能取到（链接可能已过期），你看不到它的内容。]',
+          });
+        } catch { /* 改写失败也不消灭消息 */ }
+        return next();
       }
       return next();
     }

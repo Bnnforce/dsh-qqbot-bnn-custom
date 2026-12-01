@@ -41,7 +41,7 @@ function diag(event, data = {}) {
   try {
     const file = join(EXT_DATA, 'evolution-diag.log');
     mkdirSync(EXT_DATA, { recursive: true });
-    appendLogRotating(file, JSON.stringify({ at: new Date().toISOString(), event, ...data }) + '\n', 'utf8');
+    appendLogRotating(file, JSON.stringify({ at: new Date().toISOString(), event, ...data }) + '\n', 256 * 1024);
   } catch { /* 日志失败不影响主流程 */ }
 }
 

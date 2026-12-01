@@ -70,7 +70,7 @@ function diag(tag, data) {
     const dir = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'data', 'dsh-anti-ai-persona');
     mkdirSync(dir, { recursive: true });
     const p = join(dir, 'her-taste-hint.log');
-    appendLogRotating(p, `${new Date().toISOString()} ${tag} ${JSON.stringify(data)}\n`, 'utf8');
+    appendLogRotating(p, `${new Date().toISOString()} ${tag} ${JSON.stringify(data)}\n`, 256 * 1024);
   } catch { /* 日志失败绝不影响主链路 */ }
 }
 
