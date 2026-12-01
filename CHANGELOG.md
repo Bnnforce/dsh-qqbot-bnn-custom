@@ -17,6 +17,27 @@
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-01
+
+### 新增
+
+- **自主性执行端** `hooks/autonomy-inbox.mjs`：消费 realme 插件写的建议，用 `caps.wakeTo` 唤醒她。**可选组件** —— 没装 realme 时零动作。
+- `docs/自主性组件.md`：面向安装者的完整说明（含那个极易踩的 sessionIdleTimeout 坑）。
+
+### 修复（安全）
+
+- **敏感路径保护失效**（`lib/risk-review.mjs`）：
+  - `SENSITIVE_WRITE_ROOTS` 用 `/sdcard/...` 而实际 `WORKSPACE_ROOT` 是 `/storage/emulated/0/...`，同一位置但字符串不等 ⇒ `startsWith` 恒 false，保护**永不命中**
+  - `isSensitivePath()` **从未被调用**（死代码），而 `zone==='workspace'` 直接返回 SAFE ⇒ 改 `tasks.json` 被判成 SAFE
+  - 修：新增 `canonPath()` 归一两个前缀；敏感路径检查移到区域判定之前
+
+### 变更
+
+- `lib/pure/cycle.mjs` 删除（132 行，生产与测试均无引用）
+- 删除 6 个被测对象已不存在的失效测试（行程 4 个 + interject 2 个）
+- 修复 14 个失效测试断言（卡片美化导致格式变化、卡片计数 9→11、energy 负反馈已删）
+
+---
 ## [2.5.2] - 2026-11-30
 
 ### 主动性修复（主人要求「完善主动这一块」）
