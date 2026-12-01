@@ -1190,6 +1190,20 @@ async function createOnce(env = {}, opts = {}) {
   // ═══════════════════════════════════════════════════════════════════════════
   try {
     const gate = await canActNow(EXT_DATA);
+    // ★ 2026-12-01 自愈：状态里若残留 result='frozen' 但刹车其实已经解除，
+    //   说明这是**过期残留**（历史测试/临时刹车留下的），要清掉。
+    //   实测故障：state 里躺着 {result:'frozen', reason:'测试'}，
+    //   而这个 reason 对应的刹车状态文件早已不存在 ⇒ canAct=true，
+    //   但每次 tick 都会先读 state、看到 frozen，日志刷 51 条「刹车中」。
+    if (gate.canAct) {
+      try {
+        const st = readState();
+        if (st && st.result === 'frozen') {
+          writeState({ lastAt: st.lastAt || null, result: 'cleared', note: '刹车已解除，清除过期 frozen 状态' });
+          diag('self-heal', { cleared: 'stale-frozen', oldReason: st.reason || '' });
+        }
+      } catch { /* 自愈失败不影响主流程 */ }
+    }
     if (!gate.canAct) {
       diag('skip', { reason: '刹车中', detail: gate.reason });
       // ★★ 2026-11-30 真 bug 修复（刹车一次，全天停摆）：
