@@ -172,6 +172,26 @@ function computeMaterialLayer(text, hoursAgo) {
   return out;
 }
 
+/**
+ * 外部状态层：心跳 cold + 独处时长 → 联系感偏移。
+ *
+ * ★★ 2026-12-01 修（真 bug，与插件侧对齐）：
+ *
+ *   这里原来还有一条「今日生活流 > 3 条 → 扣 energy」，
+ *   而**插件里同一份逻辑早已删除**（mood-life.js 的 2026-11-30 修复），
+ *   扩展包这份是复制品、没跟着改 ⇒ 自强化负反馈在这里活着。
+ *
+ *   那个循环为什么必须删：
+ *     生活流产出多 → todayLifeCount 涨 → energy 被扣
+ *       ↑                                    ↓
+ *       └── 仍每小时照常产出 ←── energy<0.3 → 判 rest
+ *     `rest` 本身也算一条产出 ⇒ 她把自己拖到「没力气」，
+ *     再因为「没力气」继续产出「在休息」。实测四群 energy 长期固定在 0.10。
+ *
+ *   而且判据本身就不对：`todayLifeCount` 度量的是**系统跑了多久**，
+ *   不是**她有多累**。一小时一条是调度器心跳，不是体力消耗。
+ *   真正的体力已由「时段」层算过（SLOT_BASE），这里再扣一次纯属叠加。
+ */
 function computeExternalLayer(ext) {
   const o = ext && typeof ext === 'object' ? ext : {};
   const out = {};
@@ -180,10 +200,7 @@ function computeExternalLayer(ext) {
   if (Number.isFinite(idle) && idle > 2) {
     out.connection = (out.connection || 0) + Math.min(0.15, (idle - 2) * 0.03);
   }
-  const cnt = Number(o.todayLifeCount);
-  if (Number.isFinite(cnt) && cnt > 3) {
-    out.energy = (out.energy || 0) - 0.05 * Math.min(3, cnt - 3);
-  }
+  // ⛔ 不再用 todayLifeCount 扣 energy（见上方说明）
   return out;
 }
 
