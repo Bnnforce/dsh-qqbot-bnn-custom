@@ -17,6 +17,38 @@
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-01
+
+### 修复（严重）
+
+- **配置从不生效**：项目有两套人格配置，扩展包只读了「结构配置」（4 个键），
+  而生活流全部限制在 botbox 的「运行时配置」里（25 个键）。
+  新增 `lib/io/runtime-config.mjs` 桥接：现在 `lifeStreamDailyMax:3` / `minGapMin:90` / `hoursFrom/To` 真正生效。
+  实测后果修正：以前配置写「每天 3 条」，实际发了 16 条。
+- **跨天死锁**：`todayCount()` 是写入前的上限检查，而跨天滚动只在 `appendLifeLog()` 内部调用
+  ⇒ 一旦超限就永不滚动 ⇒ 次日起永久停写且无日志。修：计数前先滚（幂等）。
+- **全库日志永不轮转**（9 个文件）：`appendLogRotating(file, line, 'utf8')` 把编码传成了 maxBytes，
+  `size >= 'utf8'` 恒 false，实测 558KB 未轮转。
+- **hint 注入链路整条失效**：`groupOf()` 只认 32 位 hex，真实 session id 是 UUID ⇒ gid 恒空 ⇒ 提前 return。
+  证据：`inject.log` 9 天 49 次 BOOT、**0 次 INJECT**。新增 `lookupGroupBySession()` 查映射表。
+
+### 新增
+
+- `lib/io/send-ledger.mjs` —— **跨链共享发送配额**。四条主动链（心跳/own-time/生活流/roam）
+  以前各记各的账，合计单群 10 条/天（真人只有 6 条）。现在总上限 8 条/群/天，各链取小。
+
+### 修复
+
+- `check_time` 分支是死代码（判 `minute===0`，实际 tick 落在 :10~:26）→ 放宽到 `minute < 15`
+- 图片无条件重复下载 → 内容 sha1 已是文件名，加「已存在就复用」
+- 取不到图时 `annihilate` 消灭整条消息 → 改为保留消息 + 明确告知「图没取到」
+- `MAX_IMAGES` 与规则不符（代码 6 / 规则 3）→ 统一为 6
+
+### 验证
+
+全量回归 **135/135** · 插件测试 **21/21** · 时段边界含跨零点 7 个用例全过
+
+---
 ## [2.7.0] - 2026-12-01
 
 ### 新增
