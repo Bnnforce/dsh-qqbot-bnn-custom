@@ -13,7 +13,7 @@
  *     这与 birthday-auto / r4-heartbeat-bridge / wake-lottery 完全同款。
  * ═══════════════════════════════════════════════════════════════════════════
  */
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { proactiveRoam, resolveConfig } from '../lib/roam/index.mjs';
 import { diag } from '../lib/roam/store.mjs';
@@ -32,6 +32,7 @@ function diagRoam(line) {
   try { diag(line); } catch { /* 诊断写不进去绝不影响主流程 */ }
 }
 import { registerWithFallback } from './zz-central-scheduler.mjs';
+import { EXT_DATA } from '../lib/pack-paths.mjs';
 
 export const name = 'roam-scheduler';
 
@@ -44,8 +45,78 @@ const lastWokeAt = new Map();
 /** 测试定时器（dispose 时清）。 */
 const testTimers = [];
 
+/** 僵尸群判定阈值：多久没人在群里说话就算僵尸（毫秒）。 */
+const ZOMBIE_AFTER_MS = 14 * 24 * 3600_000;   // 14 天
+
+/** 连续失败多少次开始冷却。 */
+const WAKE_FAIL_THRESHOLD = 3;
+
+/** 冷却时长（毫秒）。 */
+const WAKE_COOLDOWN_MS = 6 * 3600_000;   // 6 小时
+
 /**
- * 取群列表。
+ * 记一次唤醒结果，连续失败达阈值就给该群打冷却。
+ *
+ * ★ 2026-12-01 新增。为什么需要：
+ *   `wakeTo=true` 只代表「已入队」，不代表她说的能发出去。
+ *   僵尸群 / 被踢的群会出现「唤醒成功但永远发不出」的假象，
+ *   而心跳文件永不过期 ⇒ 每轮都白烧一次搜索 + LLM。
+ *
+ *   策略：**只降权不封禁** —— 冷却期内跳过，过期自动恢复。
+ *
+ * @param {string} gid
+ * @param {boolean} ok
+ */
+function noteWakeResult(gid, ok) {
+  try {
+    const dir = join(EXT_DATA, 'roam');
+    const file = join(dir, 'wake-fails.json');
+    let db = {};
+    try { if (existsSync(file)) db = JSON.parse(readFileSync(file, 'utf8')) || {} } catch { db = {} }
+    const cur = db[gid] && typeof db[gid] === 'object' ? db[gid] : {};
+    if (ok) {
+      // ⚠️ 2026-12-01 修：原来写的是 `if (!cur.fails) return` ——
+      //   冷却开始后 fails 已经归零，于是「冷却期内唤醒成功」永远清不掉冷却，
+      //   等于冷却 6 小时后就变成**永久**跳过。必须同时看 cooldownUntil。
+      const hadFail = Boolean(cur.fails) || Boolean(cur.cooldownUntil);
+      if (!hadFail) return;   // 本来就没失败过，不写盘
+      delete db[gid];
+    } else {
+      cur.fails = (Number(cur.fails) || 0) + 1;
+      if (cur.fails >= WAKE_FAIL_THRESHOLD) {
+        cur.cooldownUntil = Date.now() + WAKE_COOLDOWN_MS;
+        cur.fails = 0;
+        diagRoam('[主动逛] ' + gid.slice(0, 12) + ' 连续失败 ' + WAKE_FAIL_THRESHOLD + ' 次 -> 冷却 6 小时');
+      }
+      db[gid] = cur;
+    }
+    mkdirSync(dir, { recursive: true });
+    const tmp = file + '.tmp';
+    writeFileSync(tmp, JSON.stringify(db, null, 2) + '\n', 'utf8');
+    renameSync(tmp, file);
+  } catch { /* 降权失败不影响主流程 */ }
+}
+
+/**
+ * 这个群是否在冷却中。
+ * @param {string} gid
+ * @param {number} [now]
+ * @returns {boolean}
+ */
+function isCoolingDown(gid, now) {
+  try {
+    const file = join(EXT_DATA, 'roam', 'wake-fails.json');
+    if (!existsSync(file)) return false;
+    const db = JSON.parse(readFileSync(file, 'utf8')) || {};
+    const cur = db[gid];
+    if (!cur) return false;
+    const until = Number(cur.cooldownUntil) || 0;
+    return until > (Number(now) || Date.now());
+  } catch { return false; }
+}
+
+/**
+ * 取群列表 —— **只返回活着的群**。
  *
  * ⚠️ 2026-11-23 真机踩坑：`caps.store.listGroups` / `caps.listGroups` **都不存在**
  *   （查过 ext-capabilities.js，没有这个能力）⇒ 群列表永远为空 ⇒ 主动逛从未触发。
@@ -53,22 +124,94 @@ const testTimers = [];
  * 正解：跟 R5.6 唤醒抽奖同款 —— 从**心跳状态目录**读
  * （每个在群里说过话的群都会有一份心跳状态，等价于「活跃群列表」）。
  *
+ * ★★ 2026-12-01 修（僵尸群白烧算力，主人实测发现）：
+ *
+ *   原来只看「心跳文件存不存在」⇒ 机器人早就被踢出去、或几个月没人说话的群
+ *   也会一直躺在候选池里。实测：heartbeat 有 8 个群，而 msg-archive 只有 6 个 ——
+ *   `55EA6B0C` / `33A6DE3F` 两个僵尸群让 roam 白跑，
+ *   2026-11-30 22:26 那次就把「游戏音乐」投给了 55EA6B0C，
+ *   她搜完 B站、看完视频、写好感受，**一条都发不出去**（那个群根本没人）。
+ *
+ *   现在用心跳里的 `lastNonBotMessageAt` 做判据（比看目录准得多）：
+ *     · 只有群友说话才更新它 ⇒ 它旧 = 群里没人 = 僵尸
+ *     · 阈值 ZOMBIE_AFTER_MS（14 天），双保险再加「有过消息归档」
+ *
+ *   为什么保留心跳文件本身：主人要「心跳功能」，那是**另一套**冷却/记忆状态，
+ *   不清它；只是 roam 挑群时不再把僵尸算进来。
+ *
+ * @param {{includeZombie?: boolean, now?: number}} [opts] includeZombie=true 时退回旧行为（排查用）
  * @returns {string[]}
  */
-function listGroups() {
+function listGroups(opts = {}) {
   try {
     const override = String(process.env.PERSONA_DATA_ROOT ?? '').trim();
     const home = process.env.DSH_HOME
       || join(process.env.HOME || '/data/data/com.dsharnessmobile.shell/files/home', '.dsh');
     const dir = join(override || join(home, 'data', 'dsh-anti-ai-persona'), 'state', 'heartbeat');
     if (!existsSync(dir)) return [];
-    return readdirSync(dir)
+    const all = readdirSync(dir)
       .filter((n) => n.endsWith('.json'))
       .map((n) => n.replace(/\.json$/, ''))
       .filter((n) => /^[A-Za-z0-9_-]+$/.test(n));
+
+    if (opts.includeZombie === true) return all;
+
+    const now = Number(opts.now) || Date.now();
+    const alive = [];
+    let zombie = 0;
+    for (const gid of all) {
+      if (isAliveGroup(dir, gid, now)) alive.push(gid);
+      else zombie += 1;
+    }
+    if (zombie > 0) {
+      // 只在数量变化时打一条，避免每小时刷屏
+      const sig = 'zombie:' + zombie + '/' + all.length;
+      if (lastZombieSig !== sig) {
+        lastZombieSig = sig;
+        diagRoam('[挑群] 跳过 ' + zombie + ' 个僵尸群（' + (all.length - zombie) + ' 个可用）');
+      }
+    }
+    // 兜底：全被判僵尸时不能一个都不逛（可能是刚重启/心跳没写全）
+    return alive.length ? alive : all;
   } catch {
     return [];
   }
+}
+
+/** 上次记录的僵尸群签名（用于日志去重）。 */
+let lastZombieSig = '';
+
+/**
+ * 判断一个群还活着吗。
+ *
+ * 两道判据（任一满足即算活）：
+ *   ① 心跳里的 `lastNonBotMessageAt` 在阈值内（群友最近说过话）
+ *   ② 存在 `msg-archive/group_<gid>/` 下的归档文件（有过真实消息记录）
+ *
+ * 为什么②也要看：新群第一次被 @ 时，心跳可能刚创建、时间戳是 0，
+ * 但消息归档已经有了 —— 这种情况不该被误判成僵尸。
+ *
+ * @param {string} dir 心跳目录
+ * @param {string} gid
+ * @param {number} now
+ * @returns {boolean}
+ */
+function isAliveGroup(dir, gid, now) {
+  // ① 心跳里的最后群友发言时间
+  try {
+    const j = JSON.parse(readFileSync(join(dir, gid + '.json'), 'utf8'));
+    const last = Number(j?.lastNonBotMessageAt) || 0;
+    if (last > 0 && now - last <= ZOMBIE_AFTER_MS) return true;
+  } catch { /* 读不了就看② */ }
+  // ② 有没有真实消息归档
+  try {
+    const arch = join(EXT_DATA, 'msg-archive', 'group_' + gid);
+    if (existsSync(arch)) {
+      const files = readdirSync(arch).filter((f) => f.endsWith('.jsonl'));
+      if (files.length > 0) return true;
+    }
+  } catch { /* ignore */ }
+  return false;
 }
 
 /**
@@ -101,6 +244,13 @@ async function tick(env) {
       // 同一群 1 小时内只唤醒一次（proactiveRoam 内部还有日上限）
       const last = lastWokeAt.get(gid) || 0;
       if (Date.now() - last < 60 * 60 * 1000) continue;
+
+      // ★ 2026-12-01 新增：连续唤醒失败过的群，冷却期内直接跳过。
+      //   「唤醒成功但发不出去」的群每轮都在白烧搜索 + LLM，冷却 6 小时让它喘口气。
+      if (isCoolingDown(gid)) {
+        diagRoam('[主动逛] ' + gid.slice(0, 12) + ' 冷却中，跳过');
+        continue;
+      }
 
       // ★★ 2026-11-23 修：全局发言预算必须**在 proactiveRoam 之前**检查。
       //
@@ -137,6 +287,20 @@ async function tick(env) {
       } catch (e) {
         diagRoam('[主动逛] ' + gid.slice(0, 12) + ' wakeTo 抛错: ' + String(e?.message || e));
       }
+
+      // ★★ 2026-12-01 新增：连续唤醒失败 → 给这个群**降权冷却**。
+      //
+      //   为什么：`wakeTo=true` 只代表「已入队」，不代表她说的能发出去。
+      //   僵尸群/被踢的群会出现「唤醒成功但永远发不出」的假象，
+      //   而心跳文件永不过期 ⇒ 每轮都白烧一次搜索 + LLM。
+      //
+      //   实测证据：2026-11-30 22:26 投给 55EA6B0C，她搜完 B站、看完视频、写好感受，
+      //   一条都发不出去（那个群压根没人）。
+      //
+      //   策略：**只降权不封禁** —— 冷却期内跳过，过期自动恢复，
+      //   这样「群临时安静」不会永久失去主动逛能力。
+      noteWakeResult(gid, ok);
+      if (!ok) continue;
 
       // ★ 2026-11-23 修：删掉「兜底直发一句话」这套。
       //
