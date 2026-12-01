@@ -120,18 +120,62 @@ export default {
     const axes = readAxes();
     const lines = ['## 她现在的状态', ''];
 
-    // 当前状态
+    // ★★ 2026-12-01 改（主人要求「我要看数据不是几个字」）：
+    //   原来只有一句人话描述，看不到任何数值。
+    //   现在改为「人话摘要 + 完整数据表」，两者都给。
     if (!axes) {
       lines.push('状态文件还没有（插件没启动 / 没积累够）。');
-    } else if ((axes.samples ?? 0) < 3) {
-      lines.push('刚开始聊，还看不出状态。');
     } else {
-      const desc = describeAxes(axes);
-      if (desc.length) {
-        lines.push(desc.join('，') + '。');
+      // ★ 2026-12-01 改：冷启动也**照样显示数据表**。
+      //   原来 samples<3 就只说「刚开始聊，还看不出状态」，主人看不到任何数值。
+      if ((axes.samples ?? 0) < 3) {
+        lines.push('**她现在**：刚开始聊（样本 ' + (Number(axes.samples) || 0) + ' < 3），还看不出情绪倾向。');
       } else {
-        lines.push('挺平稳的，没有特别明显的情绪。');
+        const desc = describeAxes(axes);
+        if (desc.length) {
+          lines.push('**她现在**：' + desc.join('，') + '。');
+        } else {
+          lines.push('**她现在**：挺平稳的，没有特别明显的情绪。');
+        }
       }
+
+      // ── 完整数值表 ──────────────────────────────────────────────
+      // 进度条用 10 格，一眼看出高低；同时保留 3 位小数便于对比。
+      const BAR = (v) => {
+        const n = Math.max(0, Math.min(10, Math.round(Number(v) * 10)));
+        return '█'.repeat(n) + '░'.repeat(10 - n);
+      };
+      const dims = [
+        ['心情', 'mood', '总体情绪基调'],
+        ['精力', 'energy', '体力（跨天自动恢复）'],
+        ['联结', 'connection', '想不想有人陪'],
+        ['从容', 'composure', '稳不稳得住'],
+        ['亲近', 'closeness', '与主人的亲密（长期）'],
+        ['耐心', 'patience', '容忍度（长期）'],
+        ['自信', 'confidence', '把握感（长期）'],
+        ['专注', 'focus', '注意力（派生，不落盘）'],
+      ];
+      lines.push('', '**八维数值**');
+      for (const [label, key, why] of dims) {
+        const v = Number(axes[key]);
+        if (!Number.isFinite(v)) { lines.push(`- ${label}：—`); continue; }
+        lines.push(`- ${label} ${BAR(v)} ${v.toFixed(3)}　_${why}_`);
+      }
+
+      // 元数据：样本数、最后更新、距今多久
+      const upd = Number(axes.updatedAt) || 0;
+      const agoMin = upd > 0 ? Math.round((Date.now() - upd) / 60000) : -1;
+      const agoText = agoMin < 0 ? '未知' : agoMin < 1 ? '刚刚' : agoMin < 60 ? agoMin + ' 分钟前' : Math.round(agoMin / 60) + ' 小时前';
+      lines.push('', '**元数据**');
+      lines.push(`- 样本数：${Number(axes.samples) || 0}`);
+      lines.push(`- 最后更新：${agoText}`);
+      // 中性值是 0.5，偏离多少一眼看出「她是不是不太对劲」
+      const deviated = dims
+        .map(([label, key]) => [label, Number(axes[key])])
+        .filter(([, v]) => Number.isFinite(v) && Math.abs(v - 0.5) > 0.3)
+        .map(([label, v]) => `${label} ${v < 0.5 ? '偏低' : '偏高'}（${v.toFixed(2)}）`);
+      if (deviated.length) lines.push(`- ⚠️ 偏离中性：${deviated.join('、')}`);
+      // （数据表在 else 外，无条件显示）
     }
 
     // 历史趋势（可选）
