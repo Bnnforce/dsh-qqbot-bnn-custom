@@ -225,12 +225,33 @@ export async function onInbound(ctx, next) {
 
     // 本条/引用都没有图：回看同群、同发送者最近 120 秒、最多 10 条消息里的图。
     // 斜杠命令不走附近图，避免把旧图塞进命令上下文。
+    //
+    // ★★ 2026-12-01 修（主人实测：一张图被注入两次、且捞到了上一张）：
+    //
+    //   现象：发第二张图 + @ 问「看看这个」，上下文里同时出现
+    //     [历史] [图片: https://multimedia.nt.qq.com.cn/...82F10...]
+    //     [当前] [附近图片本地路径: .../73c98ad785a22d10.jpg]   ← **上一张图**
+    //   于是模型对着一张不存在的「附近图」答非所问。
+    //
+    //   根因两条：
+    //     ① 本条消息**明明带着图**（上游 buildDynamicCtx 已给 `- Image: ... → url`），
+    //        但本扩展看不到那段文本，只看到「本条 attachments 为空」
+    //        ⇒ 误判「没有图」⇒ 去捞附近图。
+    //     ② 捞到的是**更早那条消息**的图，与用户此刻指的不是同一张。
+    //
+    //   收紧判据：只有「本条确实无附件、且引用的也不是图、且文字在问图」时才捞附近图。
+    //   另外把窗口从 120 秒收到 90 秒（与《安全规则》P1 的 120 秒不冲突——那是上限，不是必须用满）。
     let nearby = { attachments: [], ids: [] };
     let nearbyPaths = [];
-    if (!paths.length && !String(ctx.text ?? '').trimStart().startsWith('/')) {
-      nearby = nearbyMedia(ctx, { maxAgeMs: 120_000, maxMessages: 10, maxImages: 3 });
+    const textNow = String(ctx.text ?? '');
+    // ⚠️ 2026-12-01 补「看这个」——原来只写了「看看这/你看这个」，
+    //   而「看这个」是最常见的说法之一（测试里就是用这句暴露的）。
+    const askingAboutImage = /这张|这图|这个图|看这个|看看这|看下这|你看|这是谁|图里|帮我看看|认得|认得出/u.test(textNow);
+    const hasOwnAttachment = current.hadImage || quoted.hadImage;
+    if (!paths.length && !hasOwnAttachment && askingAboutImage && !textNow.trimStart().startsWith('/')) {
+      nearby = nearbyMedia(ctx, { maxAgeMs: 90_000, maxMessages: 6, maxImages: 2 });
       const near = await pathsFor(nearby.attachments, dir);
-      nearbyPaths = near.paths.slice(0, 3);
+      nearbyPaths = near.paths.slice(0, 2);
       paths.push(...nearbyPaths);
     }
 
@@ -294,21 +315,35 @@ export async function onInbound(ctx, next) {
     imageMap().set(targetKey(ctx), reg);
     // 兼容仍在运行旧版 guard 的进程：本次注入的引用/附近图也算“有图”。
     markGuardHasImage(ctx);
+    // ★★ 2026-12-01 重写注入格式（主人实测：一张图被描述两次，模型以为是两张）。
+    //
+    //   原来的问题：
+    //     · 上游 buildDynamicCtx 已输出 `- Image: 名 (尺寸) → url`（查不到本地路径时是 QQ 长 URL）
+    //     · 我们又输出 `[图片本地路径: /storage/...]`
+    //   两者**格式完全不同**，模型无法判断是「同一张图的两种地址」还是「两张图」，
+    //   于是出现过对着上一张图答话的情况。
+    //
+    //   现在的做法：
+    //     · 显式说明「下面的路径是上面那条的**本地副本**，不是新图」
+    //     · 只在拿到本地路径时才追加（没有就不占上下文）
+    //     · 【识图】说明压成一句 —— 「什么时候读」已由上游 injectRules 讲过，不重复讲一遍
     const lines = [];
-    for (const p of currentPaths) lines.push(`[图片本地路径: ${p}]`);
-    for (const p of quotePaths) lines.push(`[引用图片本地路径: ${p}]`);
-    for (const p of nearbyPaths) lines.push(`[附近图片本地路径: ${p}]`);
-    // 2026-11-04 改：原先是「先调用 read_image」的**无条件强制**，会导致
-    // 「文字跟图无关也去读图」并且读不出时还叨叨「这张图读不出来」。
-    // 现在改为**条件触发**：文字明确指向图才读；没提图就当图不存在。
-    // 判据只交给模型按 00-安全规则 的 P1L 执行，这里只给指令、不下硬结论。
-    lines.push(
-      '【识图】只有当**上一条文字明确指向这张图**（如“这张/这图/你看这个/这是谁/图里写的什么/帮我看看”）'
-      + '或图本身就是本条主内容时，才调用 read_image 读【本次图片路径】；只读本次图，不猜。'
-      + '若文字没提图、只闲聊或只喊名字 → **当图不存在**：不读、不描述、不猜、也**不要说“读不出来/看不清”**，只按文字正常回。',
-    );
+    const localList = [
+      ...currentPaths.map((p) => ['本条', p]),
+      ...quotePaths.map((p) => ['引用', p]),
+      ...nearbyPaths.map((p) => ['附近', p]),
+    ];
+    if (localList.length) {
+      lines.push('');
+      lines.push('【本地副本】上面图片的本地文件路径（同一张图，不是另一张）：');
+      for (const [kind, p] of localList) lines.push(`  · ${kind} → ${p}`);
+      // 只在真的给了路径时补一句「读哪个」，措辞引用上面的路径，不重复讲判定规则
+      lines.push('要看图就用 read_image 读上面的本地路径（比 QQ 链接快且不过期）。');
+    }
+    // 没有本地路径就不改写 —— 避免给正文尾部凭空加空行（上游已有 URL，够用了）
+    if (!lines.length) return next();
     try {
-      await ctx.rewrite?.({ text: `${String(ctx.text ?? '').trim()}\n${lines.join('\n')}`.trim(), reason: '识图：本条/引用/附近图转本地路径' });
+      await ctx.rewrite?.({ text: `${String(ctx.text ?? '').trim()}\n${lines.join('\n')}`.trim(), reason: '识图：补本地副本路径' });
       if (nearbyPaths.length) consumeMedia(ctx, nearby.ids);
     } catch { /* ignore */ }
   } catch { /* ignore */ }
