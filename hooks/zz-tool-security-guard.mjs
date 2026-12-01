@@ -553,9 +553,43 @@ function guard(exec) {
       'bash', 'write', 'edit', 'str_replace_editor', 'pwsh', 'read',
       'self_restart', 'tools_reload', 'qq_memory',
     ]);
-    if (!_isOwnerNow && HEAVY_FOR_GUEST.has(name)) {
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ★★ 2026-12-01 关键修复：区分「她**自主**动手」与「群友在指使她」。
+    //
+    //   踩坑记录（主人实测发现）：
+    //     自主唤醒（self-create / autonomy-inbox 的 wakeTo）时，**没有入站消息**，
+    //     于是 currentEntry() 返回 null ⇒ isOwner=false ⇒ 被上面这张表判成「群友」，
+    //     read / write / edit / bash **全拒**。日志实证：
+    //
+    //       NO-WRITE-INTENT allow name=write sender=? text=""
+    //       DENY guest-heavy name=write sender=?
+    //
+    //     ⇒ 自主性链路通了（wake-ok 有记录）但**她什么都做不了**。
+    //
+    //   判据（谁在驱动这一回合）：
+    //     · 有 entry 且 isOwner=true        → 主人，全放开（原有行为不变）
+    //     · 有 entry 且 sender 是群友        → 群友，重型工具拒（原有行为不变）
+    //     · **没有 entry**（senderId 为空）→ 不是「群友在说话」，是**她自己的回合**
+    //        （自主唤醒 / 定时任务 / 内部思考都没有入站发送者）
+    //
+    //   为什么「没有 entry」可以等同于「她自己」：
+    //     真正的群友消息**一定**会写 senderMap（入站链路 aaa-recent-user-text 等），
+    //     拿不到 entry 只可能是「这一回合不是被某条群消息触发的」。
+    //     群里任何人的消息都不会走进这个分支。
+    //
+    //   安全兜底不变：放行后仍要过**下面的 risk-review**（高危照拦），
+    //     且此分支只影响「能不能动手」，不影响「她说什么」（出站规则独立）。
+    // ══════════════════════════════════════════════════════════════════════
+    const _hasSender = Boolean(String(_entryForGuest?.senderId ?? '').trim());
+    const _isSelfDriven = !_entryForGuest && !_hasSender;   // 无入站发送者 = 她自己的回合
+    if (!_isOwnerNow && !_isSelfDriven && HEAVY_FOR_GUEST.has(name)) {
       note(`DENY guest-heavy name=${name} sender=${_entryForGuest?.senderId ?? '?'}`);
       return '这个我自己来就好，你直接说想让我做什么';
+    }
+    if (_isSelfDriven && HEAVY_FOR_GUEST.has(name)) {
+      // 只记一次（自主回合频繁，避免刷日志），且仍会走下面的 risk-review
+      note(`ALLOW self-driven name=${name}（无入站发送者 = 她自己的回合）`);
     }
 
     if (name !== 'read_image' && name !== 'send_media' && name !== 'people_memo' && !OWNER_ONLY.has(name)) return undefined;
