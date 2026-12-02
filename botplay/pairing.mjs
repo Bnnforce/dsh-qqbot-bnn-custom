@@ -9,7 +9,9 @@
  * ── 关键设计 ───────────────────────────────────────────────────────────────
  *
  *   ① **双向**：卡片正文里 `@对方`，对方会收到提醒（不额外发消息）
- *   ② **一人一天一次**：按 `dateKey` 判重，防刷分
+ *   ② **可重复结缘，积分每天前 3 次**：
+ *      2026-12-02 主人改：「一天只能结一个人太奇怪了，可以再次结缘，但积分获取只有三次」。
+ *      所以不再锁次数，只锁积分（见 lib/points/earn.mjs 的 awardedToday）。
  *   ③ **零 LLM**：判词全部来自 `lib/pairing/verdicts.mjs` 的本地库
  *   ④ **头像**：不做图片（QQ 卡片里的远程图会被吞、上传有 100 张配额），
  *      只显示 `@名字` —— 在 QQ 里点名字本身就能看到头像
@@ -88,7 +90,7 @@ function idleText(ctx) {
       '今天还空着。',
       '**要试试看，本群谁和你有缘吗？**',
     ]),
-    note('一人一天一次，抽到谁算谁'),
+    note('可以反复抽，但积分每天只给前 3 次'),
   ]);
 }
 
@@ -137,7 +139,7 @@ function pairedText(ctx, rec, awardLine) {
   // 两条附注合并成一个引用块，避免连续两个 > 看起来碎
   const tails = [];
   if (rec.commonality) tails.push(rec.commonality);
-  tails.push('缘分当天有效，明天可以再结');
+  tails.push('缘分当天有效；可以再抽，积分每天前 3 次');
   blocks.push(tails.map((t) => note(t)).join('\n'));
   return compose(blocks);
 }
@@ -156,10 +158,12 @@ async function drawOnce(ctx) {
   const S = await storeMod();
   const now = Date.now();
 
-  // ① 今天已结过 → 直接返回旧记录（不重复发分）
+  // ① 今天已结过也要**重新抽**（主人 2026-12-02：可以再次结缘）
+  //
+  //   旧行为：今天结过 → 直接返回旧记录，等于锁死。
+  //   新行为：照常抽新的，积分由 lib/points 控制「每天前 3 次才给」。
+  //   这里只读一次状态，用于算「今天还能拿几次分」。
   const st0 = S.readState(gid);
-  const old = S.getTodayRecord(st0, uid, now);
-  if (old) return { ok: true, rec: old, replay: true };
 
   // ② 取候选池
   let members = [];
@@ -211,6 +215,9 @@ async function drawOnce(ctx) {
   };
 
   // ⑤ 发积分（失败不影响结缘）
+  //
+  // ★ 2026-12-02：每天前 3 次给分，第 4 次起只给结果。
+  //   这里要把「还剩几次」说清楚 —— 否则用户不知道自己还有没有分拿。
   let awardLine = '';
   try {
     if (rec.points > 0) {
@@ -223,9 +230,34 @@ async function drawOnce(ctx) {
           kind: 'pairing', delta: r.points ?? rec.points, balance: r.balance,
           extra: [`（${tier.label}）`],
         });
+      } else if (r?.reason === 'ALREADY') {
+        // 兼容旧代码路径（现在正常不会走到，留个兜底）
+        awardLine = '> 今天的分已经发过了';
       }
     }
   } catch { /* 积分坏 → 不影响结缘 */ }
+
+  // ★ 明确告知今日积分余额（这是主人要的提示）
+  try {
+    const pts = await makePoints();
+    const st = await pts.status(uid);
+    void st; // 只用于触发内部统计，不直接读字段
+    const S2 = await storeMod();
+    const stNow = S2.readState(gid);
+    const p = stNow?.players?.[uid]?.pairing;
+    const used = Math.max(0, Number(p?.awardedToday) || 0);
+    const left = Math.max(0, 3 - used);
+    if (!awardLine) {
+      // 没拿到分 → 说清楚为什么
+      awardLine = used >= 3
+        ? '> 今天的结缘积分已经拿满 3 次了，再抽就只有缘分、没有分。'
+        : '> 这次没拿到积分，稍后再试。';
+    } else if (left > 0) {
+      awardLine += `\n> 今天还能拿 ${left} 次结缘积分`;
+    } else {
+      awardLine += '\n> 今天的结缘积分已满 3 次，接下来只给缘分不给分';
+    }
+  } catch { /* 提示失败不影响主流程 */ }
 
   // ⑥ 落盘
   S.saveRecord(gid, uid, rec, now);
