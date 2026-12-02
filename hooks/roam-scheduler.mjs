@@ -264,7 +264,8 @@ async function tick(env) {
       const { trySpeak } = await import('../lib/roam/speak-budget.mjs');
       if (!trySpeak(gid, 'roam', cfg)) continue;
 
-      const r = await proactiveRoam({ gid, cfg });
+      // ★ 2026-12-02（B）：把 dataRoot 传进去，用于判断群活跃度
+      const r = await proactiveRoam({ gid, cfg, dataRoot: String(env?.dataRoot ?? '') });
       if (!r.roamed) continue;
 
 

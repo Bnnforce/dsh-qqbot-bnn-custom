@@ -233,15 +233,40 @@ async function doRun(args = {}, env = {}, exec) {
     }
 
     /* ── 可选：发卡片 ── */
+    //
+    // ★★ 2026-12-02 修（主人实测：B站分享不再显示卡片）：
+    //
+    //   根因：QQ 群聊发图文卡片必须有「被动回复窗口」——群友 5 分钟内说过话，
+    //   机器人才能带 msg_id 回复。而主动逛多在凌晨跑，群里没人 ⇒ 卡片必然失败
+    //   ⇒ 降级成纯文本 + 丑预览（日志里 6 次「官方 card 返回 false」）。
+    //
+    //   现在：发之前先查窗口。
+    //     · 有窗口 → 正常发卡片
+    //     · 没窗口 → **不发**，并明确告诉模型「现在发不了卡片，只说话就行」
+    //   （硬发只会得到降级文本，反而更难看，还浪费一次发送配额）
     let shared = null;
+    let shareSkipped = '';
     if (args?.share === true) {
       try {
-        const { buildCard, sendCard } = await import('../lib/roam/card.mjs');
-        const built = buildCard(result.meta, { text: '' });
-        if (built.ok) {
-          shared = await sendCard(ctx, built.card);
+        const ga = await import('../lib/io/group-activity.mjs');
+        const gid = String(ctx?.message?.groupOpenid ?? ctx?.groupId ?? ctx?.peerId ?? '');
+        const dataRoot = String(ctx?.dataRoot ?? '');
+        const win = gid && dataRoot
+          ? ga.hasReplyWindow({ dataRoot, gid })
+          : { has: false, ageMs: Infinity };
+        if (!win.has) {
+          shareSkipped = win.lastAt
+            ? '群里已经 ' + Math.round(win.ageMs / 60000) + ' 分钟没人说话了，发图文卡片会失败（QQ 要求 5 分钟内有人说话）。'
+            : '这个群今天还没有人说话，发图文卡片会失败（QQ 要求 5 分钟内有人说话）。';
+          shared = { ok: false, form: 'skipped', reason: 'no-reply-window' };
         } else {
-          shared = { ok: false, form: 'none', reason: built.reason };
+          const { buildCard, sendCard } = await import('../lib/roam/card.mjs');
+          const built = buildCard(result.meta, { text: '' });
+          if (built.ok) {
+            shared = await sendCard(ctx, built.card);
+          } else {
+            shared = { ok: false, form: 'none', reason: built.reason };
+          }
         }
       } catch (e) {
         shared = { ok: false, form: 'none', reason: String(e?.message || e) };
@@ -267,7 +292,7 @@ async function doRun(args = {}, env = {}, exec) {
       images: imageCount,
       levels: result.levels,
       ...(result.fromCache ? { fromCache: true } : {}),
-      hint: buildHint(result, shared),
+      hint: buildHint(result, shared, shareSkipped),
       ...(shared ? { shared } : {}),
     };
 
@@ -280,9 +305,18 @@ async function doRun(args = {}, env = {}, exec) {
  * @param {object} result
  * @returns {string}
  */
-function buildHint(result, shared) {
+function buildHint(result, shared, shareSkipped) {
   const hasSub = result.levels?.subs === 'ok';
   const hasImg = result.levels?.frames === 'ok';
+
+  // ★ 2026-12-02：卡片因「无被动回复窗口」被跳过。
+  //   此时**绝不让她再试**（重试还是失败），也不要假装发过。
+  //   把视频信息用文字说清楚（标题 + 链接），这样群友仍能点开看。
+  if (shared?.form === 'skipped') {
+    return (shareSkipped || '现在发不了卡片。')
+      + ' 改用一句自然的推荐语把视频说给群友（带上标题和链接就够了），'
+      + '不要提「卡片」「发送失败」这类技术词，也不要再调 share。';
+  }
 
   // ⚠️ 方案 A：卡片已发时，只补一句话，**不要重复报标题**
   //   （2026-11-22 真机：她发完卡又念一遍标题+UP+播放量，很啰嗦）
