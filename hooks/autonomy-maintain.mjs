@@ -117,6 +117,7 @@ function findSafeCleanup() {
  *
  * @param {object} opts
  * @param {boolean} [opts.dryRun] 只报告不动手
+ * @param {object} [opts.env] hook env（要拿 env.dataRoot 给 botplay 自愈用）
  * @returns {Promise<object>}
  */
 async function runOnce(opts = {}) {
@@ -133,7 +134,13 @@ async function runOnce(opts = {}) {
   // ①b 自愈：botplay 事件注册表（丢了会导致所有按钮失效，见 lib/io/botplay-events.mjs）
   try {
     const { ensureBotplayEvents } = await import('../lib/io/botplay-events.mjs');
-    const heal = ensureBotplayEvents({ dataRoot: String(env?.dataRoot ?? '') || join(WORKSPACE_ROOT, 'Bot', 'dshqqbot') });
+    // ⚠️ 2026-12-02 修：这里原来写 `env?.dataRoot`，但 runOnce 的签名根本没有 env 参数
+    //   ⇒ ReferenceError 被下面的 catch 吞掉 ⇒ 日志里只有一行 "env is not defined"
+    //   ⇒ **botplay 自愈从来没跑过**。这正是「catch 里吞异常让失败伪装成正常」的典型。
+    //   现在改成从 opts 接，调用方（run / 定时任务）都会传。
+    const heal = ensureBotplayEvents({
+      dataRoot: String(opts?.env?.dataRoot ?? '') || join(WORKSPACE_ROOT, 'Bot', 'dshqqbot'),
+    });
     result.steps.push({ name: 'botplay 自愈', ok: heal.ok, added: heal.added, removed: heal.removed, total: heal.total });
     if (heal.added.length || heal.removed.length || heal.created) {
       diag('botplay-heal', { created: heal.created, added: heal.added, removed: heal.removed, total: heal.total });
@@ -208,13 +215,13 @@ async function runOnce(opts = {}) {
 
 export async function run(env) {
   try {
-    const r = await runOnce({});
+    const r = await runOnce({ env });
     diag('boot', { ok: r.ok, cleaned: r.cleaned || 0 });
   } catch (e) {
     diag('boot-error', { err: e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120) });
   }
 
-  registerWithFallback('autonomy-maintain', () => runOnce({}), {
+  registerWithFallback('autonomy-maintain', () => runOnce({ env }), {
     env,
     fallbackMs: 6 * 3600_000,   // 6 小时兜底（正常由任务中心每天驱动）
     label: 'autonomy-maintain',

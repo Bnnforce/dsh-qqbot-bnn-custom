@@ -50,6 +50,16 @@
   三层合并、挑选算法（含冷却/kinds 放宽/exclude）、记账（原子写/历史裁剪/坏 JSON）、
   渲染（空池/建议优先/超长截断）。已接入统一回归（`维护/04-测试/mock-directions.mjs`）。
 
+### 修复（真 bug，本轮顺手发现）
+
+- **botplay 自愈从来没跑过**：`autonomy-maintain.mjs` 的 `runOnce()` 里写了
+  `env?.dataRoot`，但函数签名根本没有 `env` 参数 ⇒ `ReferenceError: env is not defined`
+  ⇒ 被下面的 `catch` 吞掉 ⇒ 日志里只有一行 `botplay-heal-fail`，
+  而「每 4 小时检查一次 botplay-events.json，丢了自动重建」这个**关键自愈一直没生效**。
+  这正好是开发手册 9.6 说的「catch 里 return 默认值让失败伪装成正常」的又一次现场。
+  修法：`runOnce` 接 `opts.env`，`run()` 和兜底定时器都传进去。已实测：
+  修复前 steps 里没有「botplay 自愈」，修复后有（total 11）。
+
 ### 改动
 
 - **`hooks/autonomy-inbox.mjs`**：唤醒时把方向卡简报一起交给她（一张完整正文 + 其余标题）。
