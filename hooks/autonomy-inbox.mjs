@@ -35,6 +35,9 @@ import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA } from '../lib/pack-paths.mjs';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
 import { canActNow } from '../lib/pure/survival-bridge.mjs';
+import {
+  loadDirections, readLedger, pickDirection, renderDirectionsBrief, recordRun,
+} from '../lib/io/autonomy-directions.mjs';
 // ⚠️ 信箱放在**扩展包数据根**下，不放人格根：
 //   botbox 的人格根是 ~/.dsh/data/dsh-anti-ai-persona，
 //   而扩展包的 PERSONA_ROOT 是 /sdcard/DSH/Bot/人格 —— **两套不同路径**。
@@ -85,10 +88,17 @@ function dropOne(dir, kind) {
  *
  * 纪律：只描述「发生了什么 + 你可以做什么」，**不替她决定具体动作**。
  *
+ * ★ 2026-12-02 新增：把**方向卡**一起交过去。
+ *   以前只给一句「该创造点什么了」，等于把她扔进空白页 ——
+ *   实测她要么什么都不做，要么随手挑个无关小事。
+ *   现在给她一张候选池：按 priority × 冷却算出一个建议，其余列标题。
+ *   她可以照着做，也可以换一张，也可以不做。
+ *
  * @param {object} a
+ * @param {object} [dirs] 方向卡上下文（见 buildDirectionContext）
  * @returns {string}
  */
-function renderPrompt(a) {
+function renderPrompt(a, dirs) {
   const reason = String(a?.reason || '').trim();
   const head = {
     create: '【该创造点什么了】',
@@ -99,7 +109,63 @@ function renderPrompt(a) {
   if (reason) lines.push(reason);
   lines.push('');
   lines.push('没人要求你做什么，你看着办。不想动也可以不动。');
+  lines.push('');
+
+  // ① 主人 pin 的优先
+  const pinned = dirs?.pinned;
+  if (pinned && pinned.id) {
+    lines.push('📌 主人指定过下次优先做：**' + (pinned.title || pinned.id) + '**（' + pinned.id + '）');
+    lines.push('不想做也可以不做，但至少看一眼。');
+    lines.push('');
+  }
+
+  // ② 方向卡简报
+  if (dirs?.brief) {
+    lines.push(dirs.brief);
+  } else {
+    lines.push('（方向卡还没铺。跑 node scripts/init-directions.mjs 可以铺出厂卡。）');
+  }
+
+  lines.push('动手前看 docs/自主造物手册.md：评估 → 测试 → 稳定性/性能/安全 → 交付。');
   return lines.join('\n');
+}
+
+/**
+ * 组装方向卡上下文（挑卡 + 渲染 + 处理 pin）。
+ *
+ * 纯同步、纯文件，任何异常都降级为空（**方向系统坏了不该阻塞唤醒**）。
+ *
+ * @param {object} [opts]
+ * @param {string} [opts.kind] 建议类型（create/maintain/reflect），用于优先挑同类方向卡
+ * @returns {{brief:string, picked:object|null, pinned:object|null}}
+ */
+function buildDirectionContext(opts = {}) {
+  const empty = { brief: '', picked: null, pinned: null };
+  try {
+    const { cards } = loadDirections();
+    if (!cards.length) return empty;
+    const ledger = readLedger();
+    const pinnedRaw = ledger?.items?.__pinned;
+    const pinned = pinnedRaw && pinnedRaw.id
+      ? { id: String(pinnedRaw.id), title: String(pinnedRaw.title || '') }
+      : null;
+
+    // pin 过就优先建议那张（存在才生效，防止 pin 到已删的卡）
+    // 建议类型 → 方向卡类型：reflect 归到 reflect，其余原样。
+    // 'self' 是元方向，不参与类型过滤（它跟任何建议都相关）。
+    const wantKind = String(opts?.kind || '').trim();
+    const kinds = wantKind && wantKind !== 'self' ? [wantKind] : [];
+
+    let picked = null;
+    if (pinned) picked = cards.find((c) => c.id === pinned.id) || null;
+    if (!picked) picked = pickDirection({ cards, ledger, kinds });
+
+    const brief = renderDirectionsBrief({ cards, suggested: picked });
+    return { brief, picked, pinned };
+  } catch (e) {
+    diag('directions-fail', { err: e instanceof Error ? e.message.slice(0, 100) : String(e).slice(0, 100) });
+    return empty;
+  }
 }
 
 /**
@@ -194,7 +260,11 @@ export async function tick(env) {
       return out;
     }
 
-    const prompt = renderPrompt(picked.advice);
+    // ★ 2026-12-02：唤醒时把方向卡一起给她（选不选她自己定）
+    const dirs = buildDirectionContext({ kind: String(picked.advice?.kind || '') });
+    const prompt = renderPrompt(picked.advice, dirs);
+    if (dirs.picked) diag('direction-picked', { id: dirs.picked.id, pinned: Boolean(dirs.pinned) });
+
     const wakeId = `autonomy-${picked.kind}-${now}-${Math.random().toString(36).slice(2, 8)}`;
     let ok = false;
     try {
@@ -207,9 +277,18 @@ export async function tick(env) {
 
     // ④ 无论成败都消费（失败也不重试：避免把失败放大成风暴）
     dropOne(dir, picked.kind);
+
+    // ★ 2026-12-02：叫醒了才记「这张方向卡这次轮到了」。
+    //   叫不醒不记 —— 否则冷却被白白消耗，她永远轮不到这张。
+    //   ⚠️ 这里记的是「被唤醒去做」，不是「做完了」；
+    //      做完没做完，靠她自己在工作记录里留痕，不在这里假装知道。
+    if (ok && dirs.picked) {
+      try { recordRun(dirs.picked.id, { result: 'ok' }); } catch { /* 记账失败不影响主链 */ }
+    }
+
     if (ok) {
       out.ran += 1;
-      diag('wake-ok', { kind: picked.kind, gid: gid.slice(0, 8) });
+      diag('wake-ok', { kind: picked.kind, gid: gid.slice(0, 8), direction: dirs.picked?.id || '' });
     } else {
       out.skipped += 1;
       diag('wake-fail', { kind: picked.kind, gid: gid.slice(0, 8) });
@@ -235,4 +314,5 @@ export async function run(env) {
   });
 }
 
-export default { name, run, tick };
+export { buildDirectionContext, renderPrompt };
+export default { name, run, tick, buildDirectionContext, renderPrompt };

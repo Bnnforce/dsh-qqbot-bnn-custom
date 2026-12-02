@@ -24,6 +24,9 @@ function dshHome() {
 import { appendLogRotating } from '../lib/log-rotate.mjs';
 import { readFailureState } from '../lib/io/autonomy-engine.mjs';
 import { applyPlan, validatePlan } from '../lib/io/autonomy-create.mjs';
+import {
+  loadDirections, readLedger, pickDirection, renderDirectionsBrief, recordRun,
+} from '../lib/io/autonomy-directions.mjs';
 
 export const name = 'autonomy-create-task';
 
@@ -86,8 +89,40 @@ function gatherContext() {
   return parts.join('\n');
 }
 
+/**
+ * 组装方向卡上下文（挑卡 + 渲染）。
+ *
+ * ★ 2026-12-02 新增：以前 askForPlan 只给「现状 + 一堆要求」，
+ *   模型没有「可以往哪走」的抓手，实测容易给出平庸改动（改注释、挪空行）。
+ *   现在把方向卡塞进 prompt：一张完整正文 + 其余标题，让她照着方向出方案。
+ *
+ * 任何异常都降级为空（方向系统坏了不该阻塞创作）。
+ *
+ * @returns {{brief:string, picked:object|null, pinned:object|null}}
+ */
+function buildDirectionContext() {
+  const empty = { brief: '', picked: null, pinned: null };
+  try {
+    const { cards } = loadDirections();
+    if (!cards.length) return empty;
+    const ledger = readLedger();
+    const pinnedRaw = ledger?.items?.__pinned;
+    const pinned = pinnedRaw && pinnedRaw.id
+      ? { id: String(pinnedRaw.id), title: String(pinnedRaw.title || '') }
+      : null;
+    let picked = null;
+    if (pinned) picked = cards.find((c) => c.id === pinned.id) || null;
+    if (!picked) picked = pickDirection({ cards, ledger });
+    const brief = renderDirectionsBrief({ cards, suggested: picked });
+    return { brief, picked, pinned };
+  } catch (e) {
+    diag('directions-fail', { err: e instanceof Error ? e.message.slice(0, 100) : String(e).slice(0, 100) });
+    return empty;
+  }
+}
+
 /** 问 LLM 要一个改动方案。 */
-async function askForPlan(kernel) {
+async function askForPlan(kernel, dirs) {
   const llm = kernel?.get?.('llm');
   if (!llm || typeof llm.stream !== 'function') { diag('no-llm'); return null; }
   const route = await resolveRoute(llm);
@@ -95,6 +130,11 @@ async function askForPlan(kernel) {
 
   const ws = WORKSPACE_ROOT;
   const pack = join(ws, 'Bot', 'dshqqbot', 'extension-packs', 'bnn-custom');
+
+  // ★ 2026-12-02：方向卡进 prompt。没有方向卡时给一句提示，不阻塞。
+  const dirBlock = dirs?.brief
+    ? dirs.brief
+    : '（方向卡目录是空的。可以跑 node scripts/init-directions.mjs 铺出厂卡，或者这次先按下面的现状自己找。）';
 
   const prompt = [
     '你是这个项目的主人之一，现在要独立做一次自我改进。',
@@ -106,15 +146,19 @@ async function askForPlan(kernel) {
     '## 现状',
     gatherContext() || '（一切正常）',
     '',
+    dirBlock,
+    '',
     '## 你的任务',
-    '找出**一件具体、可执行、风险低**的改进，然后给出确切的文件改动。',
+    '按上面某个方向，找出**一件具体、可执行**的改进，然后给出确切的文件改动。',
+    '方向卡只是候选，你也可以判定今天都不合适 —— 那就返回空 changes。',
     '',
     '要求：',
     '- 最多改 3 个文件',
     '- 每个改动必须给出**完整文件内容**（不是 diff）',
     '- 不要改：autonomy-verify.mjs、autonomy-engine.mjs、00-安全规则.md',
-    '- 优选：修 bug、补注释、优化明显的性能问题、补测试',
+    '- 优选：修 bug、优化明显的性能问题、补测试、补缺失的自愈',
     '- **不要**做「重构」「换架构」这种大改',
+    '- 动手前想一遍 docs/自主造物手册.md 的「评估五维」：价值/风险/成本/可逆性/可验证性',
     '',
     '## 输出格式（严格 JSON，不要 markdown 代码块）',
     '{',
@@ -161,10 +205,14 @@ async function runOnce(env, opts = {}) {
     return { ok: false, skipped: 'readonly', reason: st.lastError };
   }
   const kernel = env?.kernel ?? env?.ctx ?? env?.caps?.kernel;
-  const plan = await askForPlan(kernel);
+  const dirs = buildDirectionContext();
+  const plan = await askForPlan(kernel, dirs);
   if (!plan) return { ok: false, reason: '没拿到方案', ms: Date.now() - t0 };
   if (!plan.changes.length) {
-    diag('nothing-to-do', { reason: plan.reason });
+    diag('nothing-to-do', { reason: plan.reason, direction: dirs.picked?.id || '' });
+    // 她判定「今天不做」也是一种有效结论 —— 记一次，让冷却往前走，
+    // 免得每 12 小时都重复挑同一张卡。
+    if (dirs.picked) { try { recordRun(dirs.picked.id, { result: 'skipped' }); } catch { /* ignore */ } }
     return { ok: true, changed: 0, reason: plan.reason, ms: Date.now() - t0 };
   }
   const v = validatePlan(plan.changes);
@@ -173,8 +221,17 @@ async function runOnce(env, opts = {}) {
     return { ok: false, reason: v.reason, ms: Date.now() - t0 };
   }
   const r = await applyPlan({ changes: plan.changes, verifyLevel: 'normal', dryRun: opts.dryRun });
-  diag('applied', { ok: r.ok, files: r.written?.length || 0, reason: String(plan.reason).slice(0, 100) });
-  return { ...r, reason: plan.reason, ms: Date.now() - t0 };
+  diag('applied', {
+    ok: r.ok,
+    files: r.written?.length || 0,
+    direction: dirs.picked?.id || '',
+    reason: String(plan.reason).slice(0, 100),
+  });
+  // 成功或失败都记一笔（失败也要记，否则她会一直重试同一张卡）
+  if (dirs.picked) {
+    try { recordRun(dirs.picked.id, { result: r.ok ? 'ok' : 'fail' }); } catch { /* ignore */ }
+  }
+  return { ...r, reason: plan.reason, direction: dirs.picked?.id || '', ms: Date.now() - t0 };
 }
 
 export async function run(env) {
@@ -192,5 +249,5 @@ export async function run(env) {
   });
 }
 
-export { runOnce, askForPlan, gatherContext };
-export default { name, run, runOnce, askForPlan, gatherContext };
+export { runOnce, askForPlan, gatherContext, buildDirectionContext };
+export default { name, run, runOnce, askForPlan, gatherContext, buildDirectionContext };
