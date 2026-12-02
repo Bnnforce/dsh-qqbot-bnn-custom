@@ -130,6 +130,18 @@ async function runOnce(opts = {}) {
     return { ...result, skipped: 'readonly', reason: st.lastError };
   }
 
+  // ①b 自愈：botplay 事件注册表（丢了会导致所有按钮失效，见 lib/io/botplay-events.mjs）
+  try {
+    const { ensureBotplayEvents } = await import('../lib/io/botplay-events.mjs');
+    const heal = ensureBotplayEvents({ dataRoot: String(env?.dataRoot ?? '') || join(WORKSPACE_ROOT, 'Bot', 'dshqqbot') });
+    result.steps.push({ name: 'botplay 自愈', ok: heal.ok, added: heal.added, removed: heal.removed, total: heal.total });
+    if (heal.added.length || heal.removed.length || heal.created) {
+      diag('botplay-heal', { created: heal.created, added: heal.added, removed: heal.removed, total: heal.total });
+    }
+  } catch (e) {
+    diag('botplay-heal-fail', { err: e instanceof Error ? e.message.slice(0, 100) : String(e).slice(0, 100) });
+  }
+
   // ② 体检
   const health = await healthCheck();
   result.steps.push({ name: '体检', healthy: health.healthy, issues: health.issues, ms: health.ms });

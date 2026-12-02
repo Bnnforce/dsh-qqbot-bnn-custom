@@ -100,10 +100,20 @@ export default {
         return;
       }
       const status = await pts.status(openid);
+      // ★★ 2026-12-02 修（主人实测：点签到报「事件没有可用按钮」）：
+      //
+      //   原来已签到时传的是**空数组** `[]`：
+      //     status.signedToday ? [] : [btn('checkin', '✅ 签到')]
+      //   QQ 要求卡片必须有按钮，空数组会被拒 ⇒ 报「事件没有可用按钮」。
+      //
+      //   改为：已签到就给一个**有实际用途**的按钮（看排行榜），
+      //   既满足「必须有按钮」，也不给一个点了没用的假按钮。
       setCard(
         ctx,
         renderText(status, pts.cfg),
-        status.signedToday ? [] : [btn('checkin', '✅ 签到')],
+        status.signedToday
+          ? [btn('board', '📊 看排行榜')]
+          : [btn('checkin', '✅ 签到')],
       );
     } catch (e) {
       setCard(ctx, `## 📅 每日签到\n\n暂时用不了：${e instanceof Error ? e.message : String(e)}`, FALLBACK_BUTTONS);
@@ -112,6 +122,19 @@ export default {
 
   async onClick(ctx, info) {
     const btnId = String(info?.buttonId || '');
+
+    // ★ 2026-12-02：已签到后的「看排行榜」按钮 → 跳到排行榜卡片
+    if (btnId === 'board') {
+      try {
+        const { runNav } = await import('../lib/pure/card-nav.mjs');
+        const nav = await runNav(ctx, { key: 'board', label: '📊 排行榜', eventId: 'points-board' });
+        if (nav !== undefined) return nav;
+      } catch (err) {
+        return '排行榜打不开：' + (err instanceof Error ? err.message : String(err));
+      }
+      return '';
+    }
+
     if (btnId !== 'checkin') return '';
 
     const openid = String(ctx?.user?.openid || '');
