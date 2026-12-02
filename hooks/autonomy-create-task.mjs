@@ -98,9 +98,15 @@ function gatherContext() {
  *
  * 任何异常都降级为空（方向系统坏了不该阻塞创作）。
  *
+ * ⚠️ 这里是**创作**任务，默认只挑 create 类的卡（造新功能/新玩法/借鉴/群聊洞察）。
+ *   不限制的话 priority 最高的「日常维护」会一直被选中 ——
+ *   于是每 12 小时的创作窗口全被体检占了，永远造不出新东西。
+ *
+ * @param {object} [opts]
+ * @param {string[]} [opts.kinds] 优先匹配的方向 kind（默认 ['create']）
  * @returns {{brief:string, picked:object|null, pinned:object|null}}
  */
-function buildDirectionContext() {
+function buildDirectionContext(opts = {}) {
   const empty = { brief: '', picked: null, pinned: null };
   try {
     const { cards } = loadDirections();
@@ -110,9 +116,11 @@ function buildDirectionContext() {
     const pinned = pinnedRaw && pinnedRaw.id
       ? { id: String(pinnedRaw.id), title: String(pinnedRaw.title || '') }
       : null;
+    const kinds = Array.isArray(opts?.kinds) ? opts.kinds : ['create'];
+
     let picked = null;
     if (pinned) picked = cards.find((c) => c.id === pinned.id) || null;
-    if (!picked) picked = pickDirection({ cards, ledger });
+    if (!picked) picked = pickDirection({ cards, ledger, kinds });
     const brief = renderDirectionsBrief({ cards, suggested: picked });
     return { brief, picked, pinned };
   } catch (e) {
