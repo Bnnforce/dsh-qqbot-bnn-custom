@@ -28,6 +28,31 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
+
+/**
+ * 推导 dsh-bnnbotbox 的 distiller.js 的 import 说明符。
+ *
+ * ★★ 2026-12-02：原来这里是写死的
+ *   `file:///data/user/0/com.dsharnessmobile.shell/files/home/.dsh/...`
+ *   —— 换机器必挂。现在按 DSH_HOME → homedir()+.dsh → /sdcard/DSH 兜底。
+ *
+ * @returns {string} 可用于 dynamic import 的 file:// URL
+ */
+function distillerSpec() {
+  const rel = 'plugins/dsh-bnnbotbox/lib/memory/distiller.js';
+  const candidates = [
+    process.env.DSH_HOME || '',
+    join(homedir(), '.dsh'),
+    '/data/data/com.dsharnessmobile.shell/files/home/.dsh',
+  ].filter(Boolean);
+  for (const base of candidates) {
+    const p = join(base, rel);
+    try { if (existsSync(p)) return 'file://' + p; } catch { /* 下一个 */ }
+  }
+  // 都不存在也给一个（让 import 抛错，由上层 catch 接住）
+  return 'file://' + join(candidates[1] || candidates[0], rel);
+}
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
@@ -36,7 +61,7 @@ const name = 'self-think-task';
 const FALLBACK_MS = 24 * 3600_000;
 
 const DSH_HOME = process.env.DSH_HOME
-  || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh';
+  || join(homedir(), '.dsh');
 
 /**
  * 工作区根（Bot/ 的上一级）。
@@ -143,9 +168,15 @@ async function reflectWithLLM(kernel, today) {
     if (!llm || typeof llm.stream !== 'function') return null;
 
     // 复用上游 distiller 的调用套路：找默认路由
+    //
+    // ★★ 2026-12-02 修（开源扫描发现：这里写死了本机绝对路径）：
+    //   原来硬编码 `file:///data/user/0/com.dsharnessmobile.shell/...` ——
+    //   换一台机器/换一个包名，这个 import 必然失败，LLM 反思功能直接失效，
+    //   而且**连环境变量兜底都没有**。
+    //   现在按 DSH_HOME → homedir()+.dsh 的顺序推导。
     let route = null;
     try {
-      const mod = await import('file:///data/user/0/com.dsharnessmobile.shell/files/home/.dsh/plugins/dsh-bnnbotbox/lib/memory/distiller.js');
+      const mod = await import(distillerSpec());
       route = await mod.resolveDefaultRoute?.(llm);
     } catch { /* 拿不到路由就放弃 LLM */ }
     if (!route) {

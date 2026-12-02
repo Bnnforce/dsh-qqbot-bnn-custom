@@ -24,6 +24,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 // ⚠️ 运行时副本放在 {dataRoot}/.qqbot-extensions/tools/ 下，
 //    拿不到扩展包的 ../lib/ 和 ./lib/ —— 所以这里全部内联，保持自包含。
@@ -78,7 +79,7 @@ function ownerGate(env) {
 }
 
 const DSH_HOME = process.env.DSH_HOME
-  || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh';
+  || join(homedir(), '.dsh');
 
 /** 数据根（优先环境变量，其次固定路径）。 */
 function dataRoot() {

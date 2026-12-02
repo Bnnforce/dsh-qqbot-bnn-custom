@@ -7,6 +7,7 @@
  */
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 
 /** 是否主人（owner 名单为空时放行）。 */
@@ -23,7 +24,7 @@ function readText(p) { try { return readFileSync(p, 'utf8'); } catch { return ''
 /** 自我目录。 */
 const SELF_DIR = join(WORKSPACE_ROOT, 'Bot', '自我');
 /** DSH 数据目录。 */
-const DATA_DIR = join(process.env.DSH_HOME || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh', 'data');
+const DATA_DIR = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'data');
 
 export default {
   name: ['自我'],

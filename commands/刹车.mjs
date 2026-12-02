@@ -7,6 +7,7 @@
  */
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 
 /** 是否主人（owner 名单为空时放行）。 */
@@ -43,8 +44,8 @@ export default {
     const isUnfreeze = /解冻|unfreeze/i.test(text);
 
     const candidates = [
-      join(process.env.DSH_HOME || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh', 'data', 'dsh-anti-ai-persona', 'circuit-breaker.json'),
-      join(process.env.DSH_HOME || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh', 'data', 'bnn-botbox', 'circuit-breaker.json'),
+      join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'data', 'dsh-anti-ai-persona', 'circuit-breaker.json'),
+      join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'data', 'bnn-botbox', 'circuit-breaker.json'),
     ];
     let stFile = '';
     for (const c of candidates) { if (existsSync(c)) { stFile = c; break; } }

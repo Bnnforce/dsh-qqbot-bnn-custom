@@ -21,6 +21,7 @@
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { registerWithFallback } from './zz-central-scheduler.mjs';
@@ -41,7 +42,7 @@ const METRICS_FILE = join(EXT_DATA, 'persona-evolution', 'metrics.jsonl');
 
 /** ★ R9：自我文件（给 Feedback 审查用）。 */
 const DSH_HOME_X = process.env.DSH_HOME
-  || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh';
+  || join(homedir(), '.dsh');
 const SELF_DIR_X = join(DSH_HOME_X, '..', '..', '..', '..', 'sdcard', 'DSH', 'Bot', '自我');
 const FACTS_FILE = join(SELF_DIR_X, '我知道的.md');
 const REFLECT_FILE = join(SELF_DIR_X, '我的反思.md');

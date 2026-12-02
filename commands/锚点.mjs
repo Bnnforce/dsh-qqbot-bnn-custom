@@ -7,6 +7,7 @@
  */
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 
 /** 是否主人（owner 名单为空时放行）。 */
@@ -40,8 +41,8 @@ export default {
 
     // 锚点状态在插件侧：.dsh/data/dsh-anti-ai-persona/anchor*.json
     const candidates = [
-      join(process.env.DSH_HOME || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh', 'data', 'dsh-anti-ai-persona', 'anchor.json'),
-      join(process.env.DSH_HOME || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh', 'data', 'bnn-botbox', 'anchor.json'),
+      join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'data', 'dsh-anti-ai-persona', 'anchor.json'),
+      join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'data', 'bnn-botbox', 'anchor.json'),
     ];
     let anchorFile = '';
     for (const c of candidates) { if (existsSync(c)) { anchorFile = c; break; } }

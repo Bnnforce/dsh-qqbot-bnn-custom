@@ -34,6 +34,7 @@
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
@@ -43,7 +44,7 @@ const name = 'self-bored-task';
 const FALLBACK_MS = 3600_000;            // 每小时 tick 一次
 
 const DSH_HOME = process.env.DSH_HOME
-  || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh';
+  || join(homedir(), '.dsh');
 
 function stateFile() { return join(EXT_DATA, 'self-bored-state.json'); }
 function diagFile() { return join(EXT_DATA, 'self-bored.log'); }

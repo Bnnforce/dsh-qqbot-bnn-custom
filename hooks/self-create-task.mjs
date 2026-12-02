@@ -31,6 +31,7 @@
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
@@ -44,7 +45,7 @@ const name = 'self-create-task';
 const FALLBACK_MS = 24 * 3600_000;
 
 const DSH_HOME = process.env.DSH_HOME
-  || '/data/user/0/com.dsharnessmobile.shell/files/home/.dsh';
+  || join(homedir(), '.dsh');
 
 function workspaceRoot() {
   // ★ 用项目统一的 WORKSPACE_ROOT（pack-paths 已处理 IS_PACK / override），
@@ -1252,9 +1253,11 @@ async function createOnce(env = {}, opts = {}) {
   if (opts.proposal) {
     proposal = opts.proposal;
   } else try {
-    // ★ 2026-12-01：env.kernel 上游一直没给（契约指向不存在的字段，已提 PR #105）。
-    //   原来这里恒为 undefined ⇒ proposal 恒 null ⇒ 永远走 no-llm 分支。
-    //   按优先级兼容：env.kernel > env.ctx > caps.kernel（PR 合并后走第一条）。
+    // ★★ 2026-12-02：上游 **1.13.45 已合并我们的 PR #105** —— `env.kernel` 现在真的有了
+    //   （ext-hooks.js: `kernel: opts.ctx`，与 ctx / caps.kernel 同一个对象）。
+    //
+    //   保留三层 fallback 是为了**兼容旧版上游**（1.13.42 及以前没有这个字段）。
+    //   新代码可以只用 `env.kernel`，但这里不删 fallback —— 别人可能还跑着旧版。
     proposal = await proposeWithLLM(env.kernel ?? env.ctx ?? env.caps?.kernel, ctx);
   } catch (e) {
     diag('llm-error', { err: String(e).slice(0, 120) });
