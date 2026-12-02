@@ -32,6 +32,7 @@ import { appendLogRotating } from '../lib/log-rotate.mjs';
 import {
   takeSnapshot, rollbackSnapshot, readFailureState, recordResult, checkScope, isSkeleton,
 } from '../lib/io/autonomy-engine.mjs';
+import { allowedRoots } from '../lib/io/autonomy-create.mjs';
 import { verify, nodeBin } from '../lib/io/autonomy-verify.mjs';
 
 export const name = 'autonomy-maintain';
@@ -153,7 +154,7 @@ async function runOnce(opts = {}) {
   // 范围校验：每一项都必须在工作区内
   const allowed = [];
   for (const p of cleanup) {
-    const sc = checkScope(p, WORKSPACE_ROOT);
+    const sc = checkScope(p, allowedRoots());
     if (sc.ok) allowed.push(p);
     else diag('scope-reject', { path: p, reason: sc.reason });
   }
