@@ -433,21 +433,28 @@ export async function run(env) {
     const entry = engine.registry.get(task.run);
     if (!entry) {
       engine.stats.skipped += 1;
-      // ★★ 2026-12-02 改（实测：unknown-run 空转 1642 行/7.7h，只写盘不做事）：
+      // ══════════════════════════════════════════════════════════════════════
+      // ★★ 2026-12-03 改（方案 C：彻底不写 journal）：
       //
-      //   原来告警做了节流，但 **journal 每 tick 照写** —— 白白往 FUSE 上写盘，
-      //   而且这些行没有任何诊断价值（同一个原因重复 1600 次）。
+      //   上一版已经把告警节流了，但 **journal 仍然每 tick 写一条**。
+      //   实测证据（box 关掉 enabled 后的当天）：
+      //     plugin-life-stream      21 次 skip
+      //     plugin-r4-own-time      47 次 skip
+      //     plugin-memory-callback  15 次 skip
+      //   ……全是同一个原因，纯烧 FUSE 写盘，零诊断价值。
       //
-      //   现在流水也只在**首次**记一条，之后只在「miss 集合被清空后重现」时再记。
+      //   而且「没执行器」这件事**在插件禁用时是正常状态**，不是异常 ——
+      //   插件 enabled=false 时本来就不注册执行器，任务配置却还留在 tasks.json。
+      //   把它当异常每 tick 记流水，等于让「正常的关闭」看起来像「坏了」。
+      //
+      //   现在：**只 warn 一次（进进程日志，不进 journal）**，journal 一条都不写。
+      //   要排查「任务为什么没跑」去看 warn 日志即可；journal 只记真正执行过的事。
+      // ══════════════════════════════════════════════════════════════════════
       const missKey = task.run;
       if (!engine.missingRunWarned.has(missKey)) {
         engine.missingRunWarned.add(missKey);
-        warn(`[任务中心] 任务 ${task.id} 的 run="${task.run}" 没有对应执行器 → 本次及后续均跳过（检查该 hook 是否 registerWithFallback 成功）`);
-        journal({
-          ts: Date.now(), taskId: task.id, owner: task.owner, run: task.run,
-          event: 'skip', reason: 'unknown-run',
-          note: 'tasks.json 的 run 键没有对应执行器（检查该 hook 是否已 registerExecutor）；同类只记首次',
-        });
+        warn(`[任务中心] 任务 ${task.id} 的 run="${task.run}" 没有对应执行器 → 静默跳过（不写 journal）。`
+          + ' 常见原因：插件 enabled=false（正常）或该 hook 未 registerWithFallback（异常）。');
       }
       return;
     }
