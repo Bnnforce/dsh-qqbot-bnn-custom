@@ -32,7 +32,7 @@
 
 import {
   ENGINE_SYMBOL_KEY, REGISTRY_SYMBOL_KEY, builtinDefaultConfig,
-  computeDue, effectiveEveryMs, taskCenterDir, validateConfig, zonedParts,
+  computeDue, effectiveEveryMs, gateOf, taskCenterDir, validateConfig, zonedParts,
 } from '../lib/central-core.mjs';
 import {
   acquireLease, appendJournal, configMtime, ensureDirs, lastRunMtime, pathsOf, pruneJournal,
@@ -604,7 +604,32 @@ export async function run(env) {
       let snapshot = refreshLastRun(false);
       for (const task of current.tasks) {
         try {
-          if (!task.enabled) continue;
+          // ══════════════════════════════════════════════════════════════════
+          // ★★ 2026-12-05 · 任务中心三层总闸（主人要求「开关要真的能开关」）
+          //
+          //   起因：关掉所有插件开关后，28 个 ext 任务仍在正常跑 ——
+          //   因为任务中心只认 tasks.json 里每个任务的 enabled，
+          //   而扩展包（bnn-custom）**没有任何总开关**。
+          //
+          //   现在三层（从粗到细，任一命中即跳过）：
+          //     ① tasks.json 顶层 `masterEnabled: false` → 整个任务中心停摆
+          //     ② tasks.json 顶层 `disabledOwners: ['ext']` → 按来源停
+          //     ③ task.enabled: false（原有单任务开关）
+          //
+          //   任何一层关掉都**不执行、不写 journal**（避免空转刷盘）。
+          // ══════════════════════════════════════════════════════════════════
+          const gate = gateOf(current, task);
+          if (!gate.ok) {
+            // 只统计 + 首次 warn，不写 journal（关掉是正常状态，不是异常）
+            engine.stats.skippedByGate = (engine.stats.skippedByGate || 0) + 1;
+            const gk = 'gate:' + gate.layer;
+            if (!engine.missingRunWarned.has(gk)) {
+              engine.missingRunWarned.add(gk);
+              info(`[任务中心] ${gate.layer === 'master' ? '总闸' : '来源闸'}关闭 → 所有任务静默跳过`
+                + `（layer=${gate.layer}，不再逐条记 journal）`);
+            }
+            continue;
+          }
           /**
            * ★★ 2026-11-05 阶段 5 核心改动：**引擎统一驱动 ext 与 plugin 两类任务**。
            *
@@ -684,10 +709,16 @@ export async function run(env) {
       if (!current) return;
       const extTasks = current.tasks.filter((t) => t.owner === 'ext');
       const pluginTasks = current.tasks.filter((t) => t.owner === 'plugin');
-      info(`[任务中心] 引擎启动：模式=${current.mode} 粒度=${engine.tickMs}ms 目录=${dir} 任务=${current.tasks.length}（ext ${extTasks.length} / plugin ${pluginTasks.length}）`);
+      const gateDesc = current.masterEnabled === false
+        ? '⛔ 总闸已关（全部停止）'
+        : ((current.disabledOwners || []).length
+          ? `⚠ 来源闸：${current.disabledOwners.join('、')} 停`
+          : '✅ 全开');
+      info(`[任务中心] 引擎启动：模式=${current.mode} 粒度=${engine.tickMs}ms 目录=${dir} 任务=${current.tasks.length}（ext ${extTasks.length} / plugin ${pluginTasks.length}）| ${gateDesc}`);
       // ★ 2026-11-05 阶段 5：两类任务都由本引擎驱动 → 自检也必须**两类都查**。
       //   （原来只查 ext，plugin 任务没有执行器时会静默 skip，看不到问题。）
-      const missing = current.tasks.filter((t) => t.enabled !== false && !engine.registry.has(t.run));
+      // ★ 2026-12-05：自检也要过总闸 —— 总闸关掉时不该报「缺执行器」（那是预期状态）
+      const missing = current.tasks.filter((t) => gateOf(current, t).ok && !engine.registry.has(t.run));
       if (missing.length > 0) {
         warn(`[任务中心] 以下任务尚无执行器（会记 skip:unknown-run）：${missing.map((t) => `${t.id}→${t.run}(${t.owner})`).join(', ')}`);
       }

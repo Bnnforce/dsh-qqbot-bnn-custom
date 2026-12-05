@@ -1,6 +1,6 @@
 {
   "name": "bnn-custom",
-  "version": "2.10.0",
+  "version": "2.11.0",
   "private": true,
   "//": "⚠️ 禁止添加 \"type\": \"module\"。本包内含 UMD/CJS 依赖（lib/lunar/lunar.js），一旦声明 type=module 会导致 require 失效。",
   "description": "DSH QQ 机器人群聊玩法扩展 —— 积分经济 / 签到抽签猜拳骰子 / 结缘 / 场景生活流 / 卡片交互 / 人格联动",
@@ -48,7 +48,8 @@
     "report": "node ./lib/scripts/weekly-report.mjs",
     "test": "node test/smoke.mjs",
     "test:directions": "node test/directions.mjs",
-    "init:directions": "node scripts/init-directions.mjs"
+    "init:directions": "node scripts/init-directions.mjs",
+    "test:master": "node test/master-switch.mjs"
   },
   "repository": {
     "type": "git",

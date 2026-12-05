@@ -17,6 +17,64 @@
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-05
+
+### Added — 任务中心三层总闸（开关终于真的能开关）
+
+**主人原话**：「关掉了所有的插件开关之后，任务中心的任务依旧在正常执行，任务中心是不是不归任何管理」
+
+**问题确认**：确实没有任何总开关。
+
+| 层 | 管辖 | 修复前 |
+|---|---|---|
+| `tasks.json` | 每条任务自己的 `enabled` | 37 个全 `true` |
+| **ext 任务（28 个）** | 各自 hook 的 `registerWithFallback` | ❌ **完全没有总闸** |
+| plugin 任务（9 个） | 插件 L1 开关 | ✅ 2026-12-03 已修 |
+
+关掉所有插件开关后，`memewiki-adapter` / `persona-from-file` / `trim-agent-tools` /
+`version-guard` / `autonomy-maintain` / `diary-task` 等**全都在正常跑**。
+
+### 三层开关（从粗到细）
+
+```json
+{
+  "masterEnabled": true,          // ① 总闸：false = 整个任务中心停摆
+  "disabledOwners": ["ext"],      // ② 来源闸：按 owner 停
+  "tasks": [
+    { "id": "...", "enabled": true }  // ③ 单任务开关（原有）
+  ]
+}
+```
+
+任一命中：**不执行、不写 journal**（关掉是正常状态，不是异常，不刷盘）。
+字段全部可省略，默认等价于「全开」—— 老配置零迁移。
+
+### 实现
+
+- `lib/central-core.mjs`：新增 `gateOf(config, task)` 裁决函数（三层优先级：总闸 > 来源 > 单任务）；
+  `validateConfig` 解析并校验两个新字段（非法来源会 warn 并忽略）
+- `hooks/zz-central-scheduler.mjs`：`tick()` 入口过闸；启动自检也过闸（总闸关掉时不再报「缺执行器」）；
+  启动日志显示当前闸门状态
+
+### 实机验证
+
+| 操作 | 结果 |
+|---|---|
+| 关总闸（`masterEnabled=false`） | 近 120 秒 journal **0 条** |
+| 恢复总闸 | 60 秒内恢复 **20 条** |
+| 只关 ext（`disabledOwners=['ext']`） | 最后一条后**再无新记录** |
+| 全部恢复 | 任务正常跑 |
+
+**都不需要重启**（tasks.json 1 秒热生效）。
+
+### 测试
+
+新增 `test/master-switch.mjs`（15 条断言：三层裁决 + 优先级 + 字段解析 + 非法来源忽略），
+已接入统一回归（`维护/04-测试/mock-master-switch.mjs`）。
+
+### 文档
+
+`Bot/文档/开发手册/插件开关规范.md` 已补充「任务中心不归插件管」一节。
 ## [2.10.0] - 2026-12-02
 
 > 本轮是**自主方向系统**：把「该创造点什么了」从一句话变成十张可照着做的方向卡。
