@@ -1,5 +1,10 @@
 # 群聊玩法扩展
 
+![version](https://img.shields.io/badge/version-2.11.0-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+![commands](https://img.shields.io/badge/commands-36-blueviolet)
+
+
 > **这是一个「扩展包」，不是插件本体。**
 >
 > 它不能单独运行，必须装在 [`@zaofan/dsh-qqbot`](https://www.npmjs.com/package/@zaofan/dsh-qqbot)
