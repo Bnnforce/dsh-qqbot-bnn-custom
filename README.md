@@ -397,6 +397,12 @@ import { loadPackage } from '../lib/pure/deps.mjs';
 
 ---
 
+
+## 开发文档
+
+| 文档 | 讲什么 |
+|---|---|
+| [扩展包开发规范](docs/扩展包开发规范.md) | 六个扩展点各自的写法 |
 ## 许可证
 
 [MIT](LICENSE)
