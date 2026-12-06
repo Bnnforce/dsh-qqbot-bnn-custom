@@ -235,7 +235,14 @@ function extractMaterialSignals(text) {
 export default async function onOutbound(ctx, next) {
   try {
     // ★ 只处理本回合最后一个正文块（避免同一轮多次推进）
-    if (ctx?.isLastChunk === false) return next();
+    // ★ 2026-12-06 修（上游 v1.13.48 明确指出的契约错误）：
+//   原来写 `if (ctx?.isLastChunk === false) return next()` ——
+//   但**普通发送路径根本不提供 isLastChunk**（设计如此，值恒为 undefined）。
+//   上游原话：「扩展请改用 ctx.phase === 'turnEnd' 判断回合最后一次，
+//   否则 if (ctx.isLastChunk === false) return 会让扩展永不生效。」
+//   改成 phase 判断后，普通发送（phase 非 turnEnd）照常处理，
+//   只有明确的 turnEnd 尾巴才跳过（避免同一轮重复推进）。
+if (ctx?.phase === 'turnEnd') return next();
 
     // ★ 只对文字回复生效（卡片/媒体/转发没有"语气"可言）
     const kind = String(ctx?.kind || '');

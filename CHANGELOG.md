@@ -452,7 +452,7 @@
 - **删除空残留目录** `lib/persona/r4/`（无代码引用）。
 
 ### 修复
-- `lib/diary/store.mjs` 移除硬编码 `/storage/emulated/0/DSH/Bot/人格`，改走 dirs.mjs。
+- `lib/diary/store.mjs` 移除硬编码 `/storage/emulated/0/DSH/01-运行时/Bot/人格`，改走 dirs.mjs。
 
 ## [1.0.71] - 2026-11-25
 

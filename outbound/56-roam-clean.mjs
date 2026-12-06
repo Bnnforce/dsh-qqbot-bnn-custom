@@ -44,7 +44,14 @@ const DIRTY = /<\/?[a-z][^>]{0,80}>|<@!?[^>]{0,60}>|\[[^\]]{1,80}\]\([^)]{0,200}
 export default async function onOutbound(ctx, next) {
   try {
     // ① 只处理最后一个正文块（和 55 同款，避免分段处理）
-    if (ctx?.isLastChunk === false) return next();
+    // ★ 2026-12-06 修（上游 v1.13.48 明确指出的契约错误）：
+//   原来写 `if (ctx?.isLastChunk === false) return next()` ——
+//   但**普通发送路径根本不提供 isLastChunk**（设计如此，值恒为 undefined）。
+//   上游原话：「扩展请改用 ctx.phase === 'turnEnd' 判断回合最后一次，
+//   否则 if (ctx.isLastChunk === false) return 会让扩展永不生效。」
+//   改成 phase 判断后，普通发送（phase 非 turnEnd）照常处理，
+//   只有明确的 turnEnd 尾巴才跳过（避免同一轮重复推进）。
+if (ctx?.phase === 'turnEnd') return next();
 
     // ② 只动纯文字
     const kind = String(ctx?.kind || '');

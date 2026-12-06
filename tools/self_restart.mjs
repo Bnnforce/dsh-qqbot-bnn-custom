@@ -83,7 +83,7 @@ const DSH_HOME = process.env.DSH_HOME
 
 /** 数据根（优先环境变量，其次固定路径）。 */
 function dataRoot() {
-  return String(process.env.QQBOT_DATA_ROOT || '/sdcard/DSH/Bot/dshqqbot');
+  return String(process.env.QQBOT_DATA_ROOT || '/sdcard/DSH/01-运行时/Bot/dshqqbot');
 }
 
 function workspaceRoot() {

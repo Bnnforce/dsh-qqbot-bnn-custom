@@ -155,12 +155,38 @@ function isQqAgent(agent) {
   try {
     const ch = agent?.ctx?.get?.('qqChannel');
     return Boolean(ch);
-  } catch { return false; }
+  } catch (err) {
+    // ★ 2026-12-06（静默失败治理 B 类）：失败关闭是**设计如此**（宁可少注入
+    //   也不能污染别的会话），但异常必须可见 —— 否则「不是 QQ 会话」和
+    //   「ctx.get 抛错」表现一样，排查注入失效时完全看不出区别。
+    try { globalThis.console?.debug?.('[isQqAgent] 异常: ' + (err && err.message || err)); } catch { /* ignore */ }
+    return false;
+  }
 }
 
 export async function run(env) {
   const ctx = env?.ctx;
   if (!ctx?.on) return 'no-ctx';
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // ★ 2026-12-06 迁移开关：hint 已搬到 box 插件侧（lib/persona/hint-bridge.js）
+  //
+  //   两边的匹配逻辑完全相同，同时启用 = **同一句话注入两遍**，白烧 token。
+  //
+  //   迁移分三步（当前处于第 1 步）：
+  //     ① 插件侧已搬 + 扩展包侧保留  ← 【现在】双保险，可能重复
+  //     ② 插件侧验证稳定 → 扩展包侧停用  ← 设 BNN_HINT_IN_PLUGIN=1
+  //     ③ 插件侧出问题 → 恢复扩展包侧  ← 不设该变量即可
+  //
+  //   为什么用环境变量而不是直接注释掉代码：
+  //     · 随时可切回，不用改代码
+  //     · 生产/测试可以用不同配置
+  //     · 切换不需要重新部署扩展包
+  // ══════════════════════════════════════════════════════════════════════════
+  if (String(process.env.BNN_HINT_IN_PLUGIN || '').trim() === '1') {
+    diag('SKIP', { reason: 'moved-to-plugin', env: 'BNN_HINT_IN_PLUGIN=1' });
+    return 'disabled:moved-to-plugin';
+  }
 
   const handler = async (payload, next) => {
     const decision = await next();

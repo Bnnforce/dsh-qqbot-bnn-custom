@@ -26,7 +26,9 @@
     "PRIVACY.md",
     "THIRD-PARTY-NOTICES.md",
     "templates/",
-    "test/"
+    "test/",
+    "locale/*.json",
+    "icon.svg"
   ],
   "keywords": [
     "qqbot",
@@ -58,5 +60,9 @@
   "homepage": "https://github.com/Bnnforce/dsh-qqbot-bnn-custom#readme",
   "bugs": {
     "url": "https://github.com/Bnnforce/dsh-qqbot-bnn-custom/issues"
+  },
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   }
 }

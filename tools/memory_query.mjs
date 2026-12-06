@@ -54,20 +54,26 @@ export default {
     'scope=overview 看记忆总量。',
   ].join(''),
 
+  // ★ 2026-12-06 修（真 bug，从 12-03 起连续失败 474 次）：
+  //   内核对工具 schema 的格式要求是**扁平字段表**：
+  //     inputSchema: { 字段名: { type, enum?, description?, required? }, ... }
+  //   而这里原来写的是**标准 JSON Schema**：
+  //     inputSchema: { type: 'object', properties: {...}, required: [...] }
+  //   ⇒ 注册时报 `unsupported JSON schema: parameters.type must be a value schema object`
+  //   ⇒ memory_query 这个工具**从来没注册成功过**，模型查不了记忆。
+  //
+  //   依据：同目录 work-fact.mjs / her-taste.mjs 都是扁平格式，都能正常注册。
   inputSchema: {
-    type: 'object',
-    properties: {
-      scope: {
-        type: 'string',
-        enum: ['group', 'person', 'relations', 'growth', 'life', 'slang', 'overview', 'associate'],
-        description: '查什么',
-      },
-      openid: { type: 'string', description: 'scope=person 时必填：群友 openid' },
-      query: { type: 'string', description: 'scope=associate 时必填：联想的关键词或一句话' },
-      gid: { type: 'string', description: '群 id；不填则用当前群' },
-      limit: { type: 'number', description: '最多返回几条，默认 10' },
+    scope: {
+      type: 'string',
+      enum: ['group', 'person', 'relations', 'growth', 'life', 'slang', 'overview', 'associate'],
+      description: '查什么（必填）',
+      required: true,
     },
-    required: ['scope'],
+    openid: { type: 'string', description: 'scope=person 时必填：群友 openid' },
+    query: { type: 'string', description: 'scope=associate 时必填：联想的关键词或一句话' },
+    gid: { type: 'string', description: '群 id；不填则用当前群' },
+    limit: { type: 'number', description: '最多返回几条，默认 10' },
   },
 
   async run(args, env) {

@@ -1,10 +1,5 @@
 # 群聊玩法扩展
 
-![version](https://img.shields.io/badge/version-2.11.0-blue)
-![license](https://img.shields.io/badge/license-MIT-green)
-![commands](https://img.shields.io/badge/commands-36-blueviolet)
-
-
 > **这是一个「扩展包」，不是插件本体。**
 >
 > 它不能单独运行，必须装在 [`@zaofan/dsh-qqbot`](https://www.npmjs.com/package/@zaofan/dsh-qqbot)
@@ -32,11 +27,11 @@
 ### 玩法
 
 <p align="center">
-  <img src="docs/screenshots/02-play.jpg" width="42%" alt="~ 玩法 命令：积分与工具说明卡片，含 10 个可点按钮">
-  <img src="docs/screenshots/04-status.jpg" width="52%" alt="~ 状态 命令：八维情绪数值与进度条（含偏离中性告警）">
+  <img src="docs/screenshots/02-play.jpg" width="42%" alt="~ 玩法 命令：积分与工具说明卡片，含 9 个可点按钮">
+  <img src="docs/screenshots/01-diary.jpg" width="52%" alt="~ 日记 命令：查看她今天的日记">
 </p>
 
-> 左：`/玩法` 一图看清积分和工具，下面 10 个按钮可以直接点。右：`/状态` 看她的八维情绪数值，偏离中性会标出来。
+> 左：`/玩法` 一图看清积分和工具，下面 9 个按钮可以直接点。右：`/日记` 每天 22:30 自动写。
 
 | 命令 | 说明 |
 |---|---|
@@ -398,11 +393,21 @@ import { loadPackage } from '../lib/pure/deps.mjs';
 ---
 
 
+## 相关仓库
+
+| 仓库 | 作用 |
+|---|---|
+| [BnnBot-Suite](https://github.com/Bnnforce/BnnBot-Suite) | 套组部署总入口 |
+| [dsh-bnnbotbox](https://github.com/Bnnforce/dsh-bnnbotbox) | 人格 + 记忆插件 |
+| [dsh-bnnrealme](https://github.com/Bnnforce/dsh-bnnrealme) | 自治调度器 |
+| [dsh-qqbot-bnn-custom](https://github.com/Bnnforce/dsh-qqbot-bnn-custom) **← 本仓库** | 群聊玩法扩展包 |
+| [dsh-bnntasks-ui](https://github.com/Bnnforce/dsh-bnntasks-ui) | 任务中心面板 |
+
 ## 开发文档
 
-| 文档 | 讲什么 |
-|---|---|
-| [扩展包开发规范](docs/扩展包开发规范.md) | 六个扩展点各自的写法 |
+| 文档 |
+|---|
+| [扩展包开发规范](docs/扩展包开发规范.md) |
 ## 许可证
 
 [MIT](LICENSE)
@@ -421,3 +426,8 @@ import { loadPackage } from '../lib/pure/deps.mjs';
 - [DSH](https://github.com/deepseek-ai) — 宿主框架
 - [dsh-qqbot](https://www.npmjs.com/package/@zaofan/dsh-qqbot) — QQ 通道
 - `silk-wasm` / `mpg123-decoder` — 音频编解码
+## 问题反馈
+
+发现 bug 或有建议，请提 Issue：
+
+<https://github.com/Bnnforce/dsh-qqbot-bnn-custom/issues>

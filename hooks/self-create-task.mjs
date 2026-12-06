@@ -1038,7 +1038,8 @@ async function wakeHerUp(env, work, ctx = {}) {
             if (latest > bestDay) { bestDay = latest; bestGid = g; }
           } catch { /* 这个群读不了就跳过 */ }
         }
-        gid = bestGid;      }
+        gid = bestGid;
+      }
     } catch (e) {
       diag('wake-group-error', { err: String(e).slice(0, 100) });
     }

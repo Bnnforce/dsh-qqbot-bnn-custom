@@ -20,7 +20,7 @@ import { join } from 'node:path';
 
 /** 记忆根（可用 BNN_MEMORY_ROOT 覆盖）。 */
 const MEMORY_ROOT = String(process.env.BNN_MEMORY_ROOT || '').trim()
-  || '/sdcard/DSH/Bot/dshqqbot/.qqbot-extensions/data/group-memory';
+  || '/sdcard/DSH/01-运行时/Bot/dshqqbot/.qqbot-extensions/data/group-memory';
 
 /** 备份根。 */
 const BACKUP_ROOT = join(MEMORY_ROOT, '.backup');

@@ -386,7 +386,14 @@ function allowedImagePath(source, manager) {
       IMAGE_ROOT,
     ].filter(Boolean).map((r) => resolve(r));
     return roots.some((r) => abs === r || abs.startsWith(r + sep));
-  } catch {
+  } catch (err) {
+    // ★ 2026-12-06（静默失败治理）：这是**安全守卫**，异常时返回 false（拒绝）是
+    //   正确的保守行为，但必须留痕 —— 否则「路径不合法」和「代码异常」表现一样，
+    //   排查时无法区分到底是哪张图、为什么被拒。
+    try {
+      globalThis.console?.debug?.('[tool-security] allowedImagePath 异常: '
+        + (err && err.message || err) + ' source=' + String(source ?? '').slice(0, 80));
+    } catch { /* ignore */ }
     return false;
   }
 }

@@ -40,7 +40,7 @@ import {
 } from '../lib/io/autonomy-directions.mjs';
 // ⚠️ 信箱放在**扩展包数据根**下，不放人格根：
 //   botbox 的人格根是 ~/.dsh/data/dsh-anti-ai-persona，
-//   而扩展包的 PERSONA_ROOT 是 /sdcard/DSH/Bot/人格 —— **两套不同路径**。
+//   而扩展包的 PERSONA_ROOT 是 /sdcard/DSH/01-运行时/Bot/人格 —— **两套不同路径**。
 //   EXT_DATA 是两边都能算出来的唯一公共位置。
 
 export const name = 'autonomy-inbox';

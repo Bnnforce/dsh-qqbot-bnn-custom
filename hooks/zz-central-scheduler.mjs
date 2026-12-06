@@ -95,7 +95,13 @@ export function isEngineAlive() {
   try {
     const engine = globalThis[Symbol.for(ENGINE_SYMBOL_KEY)];
     return Boolean(engine && engine.alive && !engine.disposed);
-  } catch { return false; }
+  } catch (err) {
+    // ★ 2026-12-06（静默失败治理）：这是**决定是否接管调度**的守卫，
+    //   异常时必须留下痕迹 —— 否则「异常→false→hook 自跑」看起来和「引擎没起」一模一样，
+    //   排查时完全看不出区别。（治理规范 B 类）
+    try { globalThis.console?.debug?.('[scheduler] isEngineAlive 异常: ' + (err && err.message || err)); } catch { /* ignore */ }
+    return false;
+  }
 }
 
 /**
@@ -111,7 +117,11 @@ export function isEngineDriving() {
   try {
     const engine = globalThis[Symbol.for(ENGINE_SYMBOL_KEY)];
     return Boolean(engine && engine.alive && !engine.disposed && engine.mode === 'live');
-  } catch { return false; }
+  } catch (err) {
+    // ★ 2026-12-06（静默失败治理）：同 isEngineAlive，异常必须可见。
+    try { globalThis.console?.debug?.('[scheduler] isEngineDriving 异常: ' + (err && err.message || err)); } catch { /* ignore */ }
+    return false;
+  }
 }
 
 /** 延迟裁决窗口：钩子按文件名排序，部分钩子（persona-*）在引擎之前加载，

@@ -36,7 +36,7 @@
 铺出厂卡（幂等，不覆盖已有的）：
 
 ```bash
-cd /sdcard/DSH/Bot/dshqqbot/extension-packs/bnn-custom
+cd /sdcard/DSH/01-运行时/Bot/dshqqbot/extension-packs/bnn-custom
 node scripts/init-directions.mjs              # 铺
 node scripts/init-directions.mjs --dry-run    # 只看
 node scripts/init-directions.mjs --force      # 覆盖（会冲掉她的修改，慎用）
@@ -145,7 +145,7 @@ tags: [梗, 群聊]
 写完一张卡，用这条确认它能被解析（解析不出来的卡**不会报错，只会静默失效** —— 本项目最贵的坑）：
 
 ```bash
-cd /sdcard/DSH/Bot/dshqqbot/extension-packs/bnn-custom
+cd /sdcard/DSH/01-运行时/Bot/dshqqbot/extension-packs/bnn-custom
 node test/directions.mjs          # 单元测试（74 条断言）
 node scripts/init-directions.mjs --dry-run   # 看铺卡会做什么
 ```

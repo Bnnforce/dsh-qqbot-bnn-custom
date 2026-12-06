@@ -21,7 +21,7 @@ import { join } from 'node:path';
 
 /** 记忆根（可用 BNN_MEMORY_ROOT 覆盖，便于测试）。 */
 const MEMORY_ROOT = String(process.env.BNN_MEMORY_ROOT || '').trim()
-  || '/sdcard/DSH/Bot/dshqqbot/.qqbot-extensions/data/group-memory';
+  || '/sdcard/DSH/01-运行时/Bot/dshqqbot/.qqbot-extensions/data/group-memory';
 
 const PEOPLE_SUBDIR = join('entities', 'people');
 
