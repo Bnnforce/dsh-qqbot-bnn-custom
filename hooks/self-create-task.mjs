@@ -40,6 +40,7 @@ import { collectSources } from '../lib/curiosity.mjs';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
 // ★ 2026-11-29：生存机制（锚点/刹车/遗嘱）
 import { survivalBrief, canActNow } from '../lib/pure/survival-bridge.mjs';
+import { barePeerId } from '../lib/peer-id.mjs';
 
 const name = 'self-create-task';
 const FALLBACK_MS = 24 * 3600_000;
@@ -1108,7 +1109,8 @@ async function wakeHerUp(env, work, ctx = {}) {
 
     let ret = null;
     try {
-      ret = await wakeTo('group', gid, prompt);
+      // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
+      ret = await wakeTo('group', barePeerId(gid), prompt);
     } catch (e) {
       diag('wake-error', { err: String(e).slice(0, 100) });
       return { ok: false, reason: 'wake-throw' };
@@ -1137,7 +1139,7 @@ async function wakeHerUp(env, work, ctx = {}) {
       // ① 同群重试一次
       try {
         await new Promise((r) => setTimeout(r, 2000));
-        const ret2 = await wakeTo('group', gid, prompt);
+        const ret2 = await wakeTo('group', barePeerId(gid), prompt);
         retried += 1;
         retUsed = String(ret2);
         ok = ret2 !== false;
@@ -1149,7 +1151,7 @@ async function wakeHerUp(env, work, ctx = {}) {
       try {
         const alt = pickAnotherGroup(gid);
         if (alt) {
-          const ret3 = await wakeTo('group', alt, prompt);
+          const ret3 = await wakeTo('group', barePeerId(alt), prompt);
           retried += 1;
           retUsed = String(ret3);
           ok = ret3 !== false;

@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { defaultPersona } from '../lib/io/persona-store.mjs';
 import { currentPersonaOf } from '../lib/io/persona-path.mjs';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
+import { barePeerId } from '../lib/peer-id.mjs';
 
 const TZ = 'Asia/Shanghai';
 const DEFAULT_HOUR = 9;
@@ -296,7 +297,8 @@ export async function checkAndAnnounce(env, now = new Date()) {
     // 落待发标记：出站层据此给这条回复开头补 `<@all>`
     writePending(root, gid, allPeople);
     let ok = false;
-    try { const r = await caps.wakeTo('group', gid, msg); ok = r !== false; } catch { ok = false; }
+    // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
+    try { const r = await caps.wakeTo('group', barePeerId(gid), msg); ok = r !== false; } catch { ok = false; }
     // 只清本群：绝不能把别的群刚写好的标记一起清掉。
     if (!ok) clearPending(root, gid);
     if (ok) {

@@ -32,6 +32,7 @@ import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { generateDiary } from '../lib/diary/llm.mjs';
 import { writeDiary, readDiary, ymdOf } from '../lib/diary/store.mjs';
 import { readGroupEvents } from '../lib/diary/group-history.mjs';
+import { barePeerId } from '../lib/peer-id.mjs';
 
 export const name = 'diary-task';
 
@@ -219,7 +220,8 @@ export async function checkAndWrite(env, now = new Date()) {
         if (typeof wakeTo === 'function') {
           try {
             const prompt = buildDiaryWakePrompt(persona, events, date);
-            woken = (await wakeTo('group', gid, prompt)) !== false;
+            // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
+            woken = (await wakeTo('group', barePeerId(gid), prompt)) !== false;
             if (woken) diagDiary('wake-sent', gid, date);
           } catch (e) {
             diagDiary('wake-throw', gid, date, e instanceof Error ? e.message : String(e));

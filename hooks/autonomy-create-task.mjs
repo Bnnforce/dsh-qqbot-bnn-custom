@@ -215,7 +215,15 @@ async function runOnce(env, opts = {}) {
   const kernel = env?.kernel ?? env?.ctx ?? env?.caps?.kernel;
   const dirs = buildDirectionContext();
   const plan = await askForPlan(kernel, dirs);
-  if (!plan) return { ok: false, reason: '没拿到方案', ms: Date.now() - t0 };
+  if (!plan) {
+    // ★★ 2026-12-07 修「静默失败」：
+    //   原来这里返回 { ok:false, ... }（**对象**），而执行器三态约定里
+    //   真正记 fail 的只有字符串 'fail'；返回对象会被当成 ok。
+    //   结果：no-route / no-llm 连续 6 次，任务中心全记 ok，看着"一切正常"。
+    //   现在返回 'fail'，让 journal 如实记账。
+    diag('no-plan', { ms: Date.now() - t0 });
+    return 'fail';
+  }
   if (!plan.changes.length) {
     diag('nothing-to-do', { reason: plan.reason, direction: dirs.picked?.id || '' });
     // 她判定「今天不做」也是一种有效结论 —— 记一次，让冷却往前走，
@@ -226,7 +234,8 @@ async function runOnce(env, opts = {}) {
   const v = validatePlan(plan.changes);
   if (!v.ok) {
     diag('plan-rejected', { reason: v.reason, why: plan.reason });
-    return { ok: false, reason: v.reason, ms: Date.now() - t0 };
+    // ★ 2026-12-07：方案被拒是真失败，让任务中心看见
+    return 'fail';
   }
   const r = await applyPlan({ changes: plan.changes, verifyLevel: 'normal', dryRun: opts.dryRun });
   diag('applied', {
@@ -245,7 +254,10 @@ async function runOnce(env, opts = {}) {
 export async function run(env) {
   try {
     const r = await runOnce(env, {});
-    diag('boot', { ok: r.ok, changed: r.written?.length || 0 });
+    // ★ 2026-12-07：runOnce 现在可能返回字符串 'fail'（给任务中心记账用），
+    //   这里要兼容两种形态，否则 r.ok 读成 undefined、日志失真。
+    if (typeof r === 'string') diag('boot', { ok: r !== 'fail', changed: 0, outcome: r });
+    else diag('boot', { ok: r.ok, changed: r.written?.length || 0 });
   } catch (e) {
     diag('boot-error', { err: e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120) });
   }

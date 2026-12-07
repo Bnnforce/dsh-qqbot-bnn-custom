@@ -39,6 +39,7 @@ import { join } from 'node:path';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
+import { barePeerId, wakeSafely } from '../lib/peer-id.mjs';
 
 const name = 'self-bored-task';
 const FALLBACK_MS = 3600_000;            // 每小时 tick 一次
@@ -263,6 +264,8 @@ async function tick(env) {
 
   const maxPerTick = Math.max(1, Number(cfg.maxGroupsPerTick) || 1);
   let woken = 0;
+  // ★ 2026-12-07：记录「该触发但唤醒失败」的次数 —— 用于把静默失败变成可见失败。
+  let wakeFailed = 0;
 
   for (const gid of groups) {
     if (woken >= maxPerTick) break;
@@ -273,26 +276,34 @@ async function tick(env) {
     }
 
     // 唤醒她（她自己决定做不做）
-    let ret = null;
-    try {
-      ret = await caps.wakeTo?.('group', gid, buildPrompt(gid, cfg));
-    } catch (e) {
-      diag('wake-error', { gid: gid.slice(6, 14), err: String(e).slice(0, 80) });
-      continue;
-    }
-
-    const ok = ret !== false;
-    diag('wake', { gid: gid.slice(6, 14), ret: String(ret), ok, count: (state.count || 0) + 1 });
+    //
+    // ★ 2026-12-07 修：统一走 wakeSafely —— 它内部剥 group_ 前缀（上游 sessionKey 要纯号）、
+    //   try/catch 兜住抛错、并把成败写进跨 hook 共用的 wake-log.jsonl。
+    //   原来这里直接用目录名当 peerId ⇒ sessionKey 拼成 ...:group:group_xxx ⇒ 恒 false（12/12）。
+    const w = await wakeSafely(env, 'group', gid, buildPrompt(gid, cfg), { tag: 'self-bored' });
+    const ok = w.ok;
+    diag('wake', { gid: gid.slice(6, 14), ret: String(w.ret), ok, count: (state.count || 0) + 1, ...(w.error ? { err: w.error } : {}) });
 
     if (ok) {
       // ⚠️ 只有真发出去了才计次（roam 那边踩过坑：额度被空烧）
       state.count = (state.count || 0) + 1;
       state.lastAt = nowMs;
       woken += 1;
+    } else {
+      wakeFailed += 1;
     }
   }
 
   writeState(state);
+  // ★★ 2026-12-07 修「静默失败」：
+  //   原来无论 wakeTo 成功失败都 return { ok: true } —— 任务中心记 ok，
+  //   于是唤醒成功率 0 也能显示成「一切正常 0 失败」（实测 12/12 全 false）。
+  //   现在：有群真的该被叫、但一次都没叫醒 → 返回 'fail'，让 journal 如实记账。
+  //   没群到期（judge 全 false）仍记 ok，不制造假失败。
+  if (wakeFailed > 0 && woken === 0) {
+    diag('wake-all-failed', { groups: groups.length, failed: wakeFailed });
+    return 'fail';
+  }
   return { ok: true, woken, count: state.count || 0, cap: cfg.dailyCap };
 }
 

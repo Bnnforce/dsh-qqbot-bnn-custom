@@ -67,6 +67,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
+import { barePeerId } from '../lib/peer-id.mjs';
 
 export const name = 'r4-heartbeat-bridge';
 
@@ -244,7 +245,8 @@ async function deliver(caps, groupId, text) {
   const wakeTo = caps?.wakeTo;
   if (typeof wakeTo === 'function') {
     try {
-      const r = await wakeTo('group', groupId, text);
+      // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
+      const r = await wakeTo('group', barePeerId(groupId), text);
       if (r !== false) return { ok: true, via: 'wakeTo' };
       log('wakeTo 返回 false（无活跃会话，属预期）');
     } catch (error) {

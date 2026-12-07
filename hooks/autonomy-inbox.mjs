@@ -35,6 +35,7 @@ import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA } from '../lib/pack-paths.mjs';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
 import { canActNow } from '../lib/pure/survival-bridge.mjs';
+import { barePeerId } from '../lib/peer-id.mjs';
 import {
   loadDirections, readLedger, pickDirection, renderDirectionsBrief, recordRun,
 } from '../lib/io/autonomy-directions.mjs';
@@ -269,11 +270,19 @@ export async function tick(env) {
     let ok = false;
     try {
       const r = await Promise.race([
-        wakeTo('group', gid, prompt),
+        // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
+        wakeTo('group', barePeerId(gid), prompt),
         new Promise((res) => setTimeout(() => res(false), WAKE_TIMEOUT_MS)),
       ]);
       ok = r === true;
     } catch { ok = false; }
+
+    // ★ 2026-12-07：把结果并进跨 hook 的统一诊断，方便一条命令看全链路成功率
+    try {
+      const { wakeStats } = await import('../lib/peer-id.mjs');
+      void wakeStats; // 仅确保模块可用；实际记录由 wake-log 完成
+      diag('wake-result', { kind: picked.kind, gid: String(gid).slice(0, 12), ok });
+    } catch { /* ignore */ }
 
     // ④ 无论成败都消费（失败也不重试：避免把失败放大成风暴）
     dropOne(dir, picked.kind);

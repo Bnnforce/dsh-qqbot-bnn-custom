@@ -34,6 +34,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { DATA_ROOT } from '../lib/pack-paths.mjs';
 import { diag } from '../lib/wake-lottery/store.mjs';
+import { barePeerId } from '../lib/peer-id.mjs';
 
 export const name = 'wake-lottery';
 
@@ -138,7 +139,8 @@ async function sendInvite(env, gid, cycleId) {
   ].join('\n');
 
   try {
-    const ok = (await caps.wakeTo?.('group', gid, prompt)) !== false;
+    // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
+    const ok = (await caps.wakeTo?.('group', barePeerId(gid), prompt)) !== false;
     diag(`[B模式] gid=${gid} cycle=${cycleId} wakeTo=${ok ? 'ok' : 'fail'}（余下由工具发卡）`);
     return ok;
   } catch (e) {
@@ -195,7 +197,7 @@ async function tick(env) {
 
         const caps = env?.caps ?? env ?? {};
         let ok = false;
-        try { ok = (await caps.wakeTo?.('group', gid, prompt)) !== false; } catch { ok = false; }
+        try { ok = (await caps.wakeTo?.('group', barePeerId(gid), prompt)) !== false; } catch { ok = false; }
         if (ok) woke += 1;
         results.push({ gid, status: ok ? 'self-sent' : 'wake-failed', prize: draw.prizeKey });
       } else {

@@ -33,6 +33,7 @@ function diagRoam(line) {
 }
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA } from '../lib/pack-paths.mjs';
+import { barePeerId, wakeSafely } from '../lib/peer-id.mjs';
 
 export const name = 'roam-scheduler';
 
@@ -282,8 +283,10 @@ async function tick(env) {
       let ok = false;
       let ret = null;
       try {
-        ret = await caps.wakeTo?.('group', gid, r.prompt);
-        ok = ret !== false;
+        // ★ 2026-12-07 修：统一走 wakeSafely（剥前缀 + 兜底 + 统一诊断日志）
+        const w = await wakeSafely(env, 'group', gid, r.prompt, { tag: 'roam' });
+        ret = w.ret;
+        ok = w.ok;
         diagRoam('[主动逛] ' + gid.slice(0, 12) + ' wakeTo=' + String(ret) + ' ok=' + ok);
       } catch (e) {
         diagRoam('[主动逛] ' + gid.slice(0, 12) + ' wakeTo 抛错: ' + String(e?.message || e));

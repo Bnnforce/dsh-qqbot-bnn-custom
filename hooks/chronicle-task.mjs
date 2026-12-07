@@ -21,6 +21,7 @@ import { extractEventsDetailed } from '../lib/chronicle/extract.mjs';
 import { appendEvents, readEvents, writeChronicle, readChronicle } from '../lib/chronicle/store.mjs';
 import { buildChroniclePrompt, buildChronicleSystem, sanitizeChronicleText } from '../lib/chronicle/narrative.mjs';
 import { writeJsonAtomic, readJsonSafe } from '../lib/pure/atomic.mjs';
+import { barePeerId } from '../lib/peer-id.mjs';
 
 const name = 'chronicle-task';
 
@@ -162,7 +163,8 @@ async function generateNarrative(env, gid, events) {
       return null;
     }
     const prompt = buildChroniclePrompt(gid, events);
-    const sent = await wakeTo('group', gid, prompt);
+    // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
+    const sent = await wakeTo('group', barePeerId(gid), prompt);
     if (sent === false) return null;
     // wake 成功：正文由宿主生成，本地不落（下次读到的是旧版，等人工或后续同步）
     diag('narrative-woken', { gid: gid.slice(0, 8) });

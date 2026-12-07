@@ -78,7 +78,10 @@ async function run(ctx) {
     return say(ctx, '这个不是我能替你办的事呢～');
   }
 
-  const { sub, arg, rest } = parseArgs(ctx?.text ?? ctx?.message?.content ?? '');
+  // ★ 2026-12-07 修：命令上下文的原文在 ctx.command.raw / ctx.rawArgs
+  //   （与 commands/积分.mjs 同一口径），不是 ctx.text。
+  const rawText = String(ctx?.command?.raw ?? ctx?.rawArgs ?? ctx?.text ?? ctx?.message?.content ?? '').trim();
+  const { sub, arg, rest } = parseArgs(rawText);
   const approve = await approveMod();
   const store = await storeMod();
 
