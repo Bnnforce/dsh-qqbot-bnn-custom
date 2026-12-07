@@ -24,6 +24,10 @@ function dshHome() {
 import { appendLogRotating } from '../lib/log-rotate.mjs';
 import { readFailureState } from '../lib/io/autonomy-engine.mjs';
 import { applyPlan, validatePlan } from '../lib/io/autonomy-create.mjs';
+// ★ 2026-12-07 修：统一服务解析入口（带 globalThis llm 桥兜底）。
+//   原来直接 kernel?.get?.('llm') —— hook 的 ctx 属于 qqbot 子 fiber，
+//   拿不到 dsh-llm 那条 fiber 上的服务 ⇒ 恒 undefined ⇒ 每次 no-route。
+import { svcOf } from '../lib/pure/svc.mjs';
 import {
   loadDirections, readLedger, pickDirection, renderDirectionsBrief, recordRun,
 } from '../lib/io/autonomy-directions.mjs';
@@ -130,8 +134,10 @@ function buildDirectionContext(opts = {}) {
 }
 
 /** 问 LLM 要一个改动方案。 */
-async function askForPlan(kernel, dirs) {
-  const llm = kernel?.get?.('llm');
+async function askForPlan(kernel, dirs, env) {
+  // ★ 2026-12-07：svcOf 会依次试 kernel/caps/ctx，最后回落到插件的 globalThis 桥。
+  //   只写 kernel?.get?.('llm') 的话，qqbot 子 fiber 上永远拿不到。
+  const llm = svcOf(kernel, 'llm') ?? svcOf(env?.ctx, 'llm');
   if (!llm || typeof llm.stream !== 'function') { diag('no-llm'); return null; }
   const route = await resolveRoute(llm);
   if (!route) { diag('no-route'); return null; }
@@ -214,7 +220,7 @@ async function runOnce(env, opts = {}) {
   }
   const kernel = env?.kernel ?? env?.ctx ?? env?.caps?.kernel;
   const dirs = buildDirectionContext();
-  const plan = await askForPlan(kernel, dirs);
+  const plan = await askForPlan(kernel, dirs, env);
   if (!plan) {
     // ★★ 2026-12-07 修「静默失败」：
     //   原来这里返回 { ok:false, ... }（**对象**），而执行器三态约定里

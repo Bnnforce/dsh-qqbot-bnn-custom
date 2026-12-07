@@ -56,6 +56,8 @@ function distillerSpec() {
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
+// ★ 2026-12-07 修：统一服务解析（带 globalThis llm 桥兜底）。
+import { svcOf } from '../lib/pure/svc.mjs';
 
 const name = 'self-think-task';
 const FALLBACK_MS = 24 * 3600_000;
@@ -164,7 +166,8 @@ function collectToday() {
  */
 async function reflectWithLLM(kernel, today) {
   try {
-    const llm = kernel?.get?.('llm');
+    // ★ 2026-12-07：svcOf 依次试 kernel/caps/ctx，最后回落插件的 globalThis 桥。
+    const llm = svcOf(kernel, 'llm');
     if (!llm || typeof llm.stream !== 'function') return null;
 
     // 复用上游 distiller 的调用套路：找默认路由

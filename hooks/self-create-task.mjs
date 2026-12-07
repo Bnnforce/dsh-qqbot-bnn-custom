@@ -41,6 +41,9 @@ import { appendLogRotating } from '../lib/log-rotate.mjs';
 // ★ 2026-11-29：生存机制（锚点/刹车/遗嘱）
 import { survivalBrief, canActNow } from '../lib/pure/survival-bridge.mjs';
 import { barePeerId } from '../lib/peer-id.mjs';
+// ★ 2026-12-07 修：统一服务解析（带 globalThis llm 桥兜底）。
+//   原来 kernel?.get?.('llm') 在 qqbot 子 fiber 上恒 undefined ⇒ 永远 no-route。
+import { svcOf } from '../lib/pure/svc.mjs';
 
 const name = 'self-create-task';
 const FALLBACK_MS = 24 * 3600_000;
@@ -635,7 +638,8 @@ async function resolveRoute(llm) {
  * @returns {Promise<{ok:boolean, reason?:string, changes:Array}|null>}
  */
 async function proposeWithLLM(kernel, ctx) {
-  const llm = kernel?.get?.('llm');
+  // ★ 2026-12-07：svcOf 依次试 kernel/caps/ctx，最后回落插件的 globalThis 桥。
+  const llm = svcOf(kernel, 'llm') ?? svcOf(ctx?.env?.ctx ?? ctx, 'llm');
   if (!llm || typeof llm.stream !== 'function') return null;
   const route = await resolveRoute(llm);
   if (!route) return null;

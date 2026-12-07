@@ -17,6 +17,71 @@
 
 ## [Unreleased]
 
+## [2.12.1] - 2026-12-07
+
+### 修复 — 三个自主任务永远拿不到 LLM（每次都 no-route）
+
+**症状**（状态中心「流水」页截图）：
+
+```
+ext-autonomy-create   fail
+ext-self-bored        fail
+```
+
+`autonomy-create-task.log` 里：
+
+```
+{"event":"no-route"}
+{"event":"no-plan","ms":16}
+{"event":"boot","ok":false,"changed":0,"outcome":"fail"}
+```
+
+**根因**：三个 `self-*` 任务都直接写
+
+```js
+const llm = kernel?.get?.('llm');
+```
+
+但扩展 hook 的 ctx 属于 **qqbot 插件的子 fiber**，而 `dsh-llm` 在另一条 fiber 分支上 ——
+`ctx.get('llm')` 拿不到，于是恒 `undefined` ⇒ 每次 `no-route`。
+
+对比：日记早就改用 `svcOf(env.ctx, 'llm')`（它会依次试
+`caps.kernel` → `caps` → `kernel` → `ctx`，最后回落到插件的 `globalThis` 桥），
+所以日记能工作而这三个不能。
+
+**修复**：三个文件全部改用统一入口 `svcOf()`：
+
+| 文件 | 改动 |
+|---|---|
+| `hooks/autonomy-create-task.mjs` | 导入 `svcOf`，`askForPlan()` 增加 `env` 参数 |
+| `hooks/self-create-task.mjs` | 导入 `svcOf`，`proposeWithLLM()` 改用 svcOf |
+| `hooks/self-think-task.mjs` | 导入 `svcOf`，`reflectWithLLM()` 改用 svcOf |
+
+**验证**（隔离测试）：
+
+```
+svcOf(qqbotCtx, 'llm')  → ✅ 拿到桥接的 llm
+svcOf(kernel, 'llm')    → ✅ 拿到桥接的 llm
+清桥后 svcOf            → ✅ 正确返回 undefined
+```
+
+---
+
+### 附带发现：`resolveDefaultRoute()` 本身是好的
+
+实测四种 llm 形状都能正确解析：
+
+| 形状 | 结果 |
+|---|---|
+| `listProviders` 返回 `['deepseek']` | ✅ `{provider, model}` |
+| `listProviders` 返回 `[{id}]` | ✅ `{provider, model}` |
+| 有 `currentModel()` | ✅ `{provider, model}` |
+| 空实现 | 正确返回 `undefined` |
+
+所以问题**只在「拿不到 llm」这一步**，不在路由解析。
+
+---
+
 ## [2.12.0] - 2026-12-07
 
 ### Added
@@ -968,416 +1033,3 @@ listProviders() {
 两者不匹配时 `resolveDefaultRoute` 静默返回 `undefined` ⇒ 上层一律降级、不报错。
 
 **现象**：群里 `/回忆录` 输出的是机械模板味（「这 7 天群里一共说了 640 句话…」），
-而不是她自己的口吻 —— 因为 LLM 根本没被调起来。
-
-**修复**：
-1. 新增 `asArray()` 兼容两种返回形态（裸数组 / `{providers|models|items|data|list}` 包装）
-2. `narrateLlm` 的 `llm.stream()` 调用改为**宿主的真实契约**：
-   `system` 是顶层字段（原来错放进 messages），messages 每项需 `id/content[]/source`，
-   并补 `maxTokens`
-3. 补 5 条回归断言（`mock-memoir-narrate.mjs` T6b）：裸数组 / 对象包装 / stream 抛错 / 无 provider
-
-**验证**：按真实契约造桩 → `mode: llm`，文本正确拼接。
-
----
-
-### Added — R5.5 群回忆录（2026-11-21）
-
-新命令 `/回忆录` —— 让她讲讲这个群最近发生了什么。
-
-**流程**：读历史 → 清洗 → 统计 → 叙事（LLM 优先，失败退模板）
-
-| 模块 | 职责 |
-|---|---|
-| `lib/memoir/clean.mjs` | 清洗 9 类噪声（@提及/引用块/表情占位/注入标记/伪造身份/平台占位…）|
-| `lib/memoir/stats.mjs` | 统计（总数/人数/时段/排行/关键词）|
-| `lib/memoir/narrate.mjs` | 叙事（LLM `kernel.get('llm')` 优先 → 模板保底）|
-| `lib/memoir/config.mjs` | 配置（全部可覆盖，环境变量支持测试隔离）|
-| `lib/memoir/index.mjs` | 编排（唯一有 IO 的地方，全部 try-catch）|
-| `commands/回忆录.mjs` | 命令入口（薄壳）|
-
-**实测数据**（Bnn的猫群喵 7 天）：
-原始 1410 条 → 清洗后 797 条有效 → 输出 102 字回忆录。
-
-**关键设计**：
-- **必须先清洗**：不清洗时关键词全是噪声（`主人(164) 引用(70) 回复开(70)`）
-- **LLM 走 `kernel.get('llm')`**：实测扩展能力包**没有** `ctx.llm`，
-  复用现成的 `lib/shop/adapters/llm-host.mjs`
-- **卡片回调拿不到 LLM**（实测 2026-10-13）⇒ 本期用命令不用卡片
-- **不写记忆**：回忆录只发出去，不污染对话上下文
-
-**测试 143 条**：clean 42 / stats 45 / narrate 28 / integration 28
-
-**文档**：`lib/memoir/README.md` + 方案 + 接口契约
-
----
-
-### Fixed — 小店买不了东西（2026-11-21）
-
-**症状**（真机截图）：点「海苔 ¥8」→ 回「💸 买不了 / 积分服务暂时不可用，先不卖了」，
-但用户积分正常、签到也能用。
-
-**根因**：`botplay/shop.mjs` 的 `POINTS_DATA` 被误写成
-
-```js
-const POINTS_DATA = process.env.DSH_POINTS_ROOT;   // ❌ 没有回退
-```
-
-而该环境变量**只在测试时设置**，生产不设 ⇒ `undefined` ⇒ `createPoints({dataRoot: undefined})`
-抛错 ⇒ 被 `catch {}` 吞掉 ⇒ 返回 `POINTS_UNAVAILABLE`。
-
-同批重构里其余 6 个模块（daily-checkin / dice / fortune / points-board / rps / 积分）
-都正确写成了 `const POINTS_DATA = POINTS_ROOT;`，**只有 shop.mjs 漏改**。
-
-**修复**：
-1. `POINTS_DATA = POINTS_ROOT`（走 `lib/dirs.mjs`，含 env 覆盖 + 默认值）
-2. `catch` 不再是空的 —— 异常写进 `{EXT_DATA}/shop-points-error.log`，
-   下次类似问题一眼能定位（这次排查完全没有任何日志，只能靠读代码）
-
-**验证**：临时数据根模拟开张 → 下单，返回 `NO_MONEY`（真实余额不足）而非 `POINTS_UNAVAILABLE` ✅
-
-**全库扫描**：无其他 `= process.env.X;` 无回退的同类写法。
-
----
-
-### 计划中
-- 五轴 → 八维心理状态（已在 persona 插件侧实现，待扩展侧联动完善）
-- 开源文档完善（CONTRIBUTING、docs/）
-
-### Added — 可移植性基建（2026-11-20，上架准备）
-
-> 背景：本扩展要读写 `Bot/人格/`、`Bot/积分/`、`Bot/曲库/` 等一批**工作区约定目录**。
-> 这些不是官方要求，别人装上本包时**一个都不存在** —— 以前靠作者机器上刚好有在跑。
-> 上架前必须堵掉这条路。
-
-- **`lib/dirs.mjs`**：工作区目录清单 + 首次运行自愈 + 缺失降级。
-  - 10 个目录常量（`PERSONA_ROOT` / `POINTS_ROOT` / `SONG_ROOT` / `IMAGE_ROOT` …），全部 env 可覆盖
-  - `ensureWorkspaceDirs()` 建 `required` 目录（绝不删/不覆盖）
-  - `safeList()` / `dirAvailable()` 缺失时返回空、不抛
-- **`hooks/zz-ensure-workspace.mjs`**：实例启动跑一次，建必需目录并把结果写到
-  `{dataRoot}/.qqbot-extensions/data/workspace-dirs.json`（含"哪些可选目录还空着"的提示）。
-  检测到 `PARTIAL_OVERRIDE`（只改数据根没改工作区根 = 疑似测试配置）时**拒绝写盘**。
-- **`lib/pure/atomic.mjs`**：统一原子写（tmp+rename + Android FUSE `EPERM` 重试）。
-- **`lib/pure/deps.mjs`**：第三方依赖四级解析（env → 包内 → 向上 → profile 兜底），失败给出明确装法。
-- **`package.json`**：声明 `silk-wasm ^3.7.1` 依赖与 `engines.node >= 20`。
-- **`lib/pack-paths.mjs`** 新增 `BNN_WORKSPACE_ROOT` / `WORKSPACE_ROOT_OVERRIDDEN` / `PARTIAL_OVERRIDE`。
-
-### Fixed — 运行时/测试垃圾清理（2026-11-20）
-
-清了约 **1GB** 累积垃圾，并**堵住泄漏源**（不只是删一次）：
-
-| 类别 | 清理前 | 处理 |
-|---|---|---|
-| 系统 tmp 测试残留 | 1114 个目录 / **131MB** | 删到 70 个 / 3.7MB（剩下全是活跃 harness 目录） |
-| 其中 mock 测试残留 | `guard-mock-*` 240 + `privacy-guard-mock-*` 205 + r4-ex 133 + rpscard/cardnav/gamecards/calc… | 全删 |
-| pip 构建残留 | 65 个 / 32MB | 全删 |
-| 包内开发残留 | `hooks/trim-agent-tools.mjs.bak-2026…`、`outbound/.bak-probe` | 删（开源不该带） |
-| `.qqbot-extensions/lib/` | 436KB（11-15 的 lunar 副本 + 两个空目录） | 删（日历改走包内副本，已验 11 行完整） |
-| qqbot dist 补丁备份 | 7 个 `.bak-pre-repair-*` / 152KB | 删（快照校验通过，8 补丁仍在位） |
-| 轮转日志副本 | `file-to-attachment.jsonl.1` 262KB、`audit.jsonl.1` 524KB | 删 |
-| 任务中心原子写残留 | 5 个 0 字节 `.tmp-*` | 删 |
-| 失效语音缓存 | 29 个 / 376KB（旧 key 已不可达） | 删（按需重新生成） |
-| 测试临时树 | `04-测试/.tmp/` 12 个 | 删 |
-
-**堵住泄漏源（根因）**：
-
-1. `mock-privacy-guard.mjs` / `mock-security-guard.mjs` **只建临时目录不删** ——
-   跑 205/240 次就攒 205/240 个（占了大头）。已加 `process.on('exit')` 退出清理
-   （assert 失败/提前 return 也会执行）。实测连跑净增 0。
-2. 新增 `维护/05-工具/clean-tmp.mjs`：扫出「测试专用前缀 + 超 24h 的 harness 目录 +
-   原子写残留」，默认只报告，`--apply` 才删。
-3. 已挂入 `run-all-checks.mjs` 的【⑥ 清理临时垃圾】做收尾，每次全检完不留垃圾。
-
-全检 8/8 通过。
-
-### Changed — 适配 qqbot 1.13.20（2026-11-21）
-
-上游 1.13.16 → 1.13.20 跨 4 个版本。**扩展契约文档逐字节未变**，8 个 dist 补丁目标文件
-上游也**一个都没动**（逐字节校验）⇒ 补丁内容直接复用，另建 1.13.20 快照。
-
-上游这版的主要变化（读代码确认，非猜测）：
-
-| 变化 | 对我们的影响 |
-|---|---|
-| **表情彩蛋**：`【表情: XX】` → 真 QQ face（`U+0014`+id） | 🔴 **必须适配**（见下）|
-| 出站顺序改为「先换表情 → 再跑出站扩展」 | 🔴 同上 |
-| `strip-artifacts`：出站剥时间头/占位符（默认关） | 无重复实现，保持默认 |
-| `turn-error`：回合异常策略化（默认 notify=旧行为） | 无冲突 |
-| `latexHint`：LaTeX 提示块（默认关） | 未启用 |
-| `chunker` 改成表情感知 | 官方自带，不需要我们做 |
-| **inbound 伪造标签转义收窄** | 🟢 对我们有利：路由模板 `[s:xxx]` 不再被转成全角 |
-
-**核心适配：表情安全层**
-
-官方新顺序是 `OutboundBuffer.flush() → 换表情 → sendRichOutbound → 出站扩展链`
-⇒ **我们的出站扩展拿到的是含裸控制字符的正文**。我们有 6 个模块会改正文
-（拆气泡/正则清洗/脱敏/改标点/补 @/加前缀），切在 `U+0014` 与 id 之间就把表情拆散，
-群里显示空白、**日志无痕**（上游自己也为此在 `chunker.js` 加了专门的边界判定）。
-
-- 新增 `lib/pure/face-safe.mjs`：`maskFaces()` 把每个 face 换成**带序号**的私用区占位符，
-  操作完 `restore()` 还原。还原是**无状态**的（第一版用递增游标，被测试抓出
-  「分段还原会错位」，已改成占位符自带序号）。
-- `60-split-bubbles`：拆分前掩码，拆完逐气泡还原。
-- `40-strip-tool-leaks`：入口掩码，所有回写统一走 `emit()`（还原后再 rewrite）。
-- 其余 6 个出站模块评估后无需改动（`10` 只补开头 @、`55` 只加前缀、`50-style-guard`
-  只改全角空格/换行、`45` 正则不碰控制字符、`05`/`20`/`50-mood-driver` 只读或拦截）。
-- 新增回归测试 `维护/04-测试/mock-face-safe.mjs`（25 条断言）：
-  掩码/还原、单模块不吞表情、**端到端「官方换表情 → 我们 9 个出站模块」表情数不变**。
-  下次升级 qqbot 时这是第一道防线。
-
-### Fixed — 测试隔离缺陷（2026-11-21）
-
-写上面那个测试时**自己犯了规范 §6.1 的错**：没设 `QQBOT_DATA_ROOT`，出站链把测试目标
-`group:TESTGROUP…` 写进了生产的 `recent-replies.json` 去重指纹 ⇒ 再跑同一条被
-`20-zz-dedupe-replies` 直接 annihilate，表现为「表情 2→0」的**假失败**。
-
-已修：测试改用 `mkdtempSync` 临时数据根 + `BNN_WORKSPACE_ROOT` 双设（避免 PARTIAL_OVERRIDE
-误判），退出时清理。生产里被污染的 2 个键（`group:TESTGROUP…`、`lastSentFingerprint`）已清除。
-
-### Changed — 换新音色 Elysia_V5Turbo（2026-11-20 23:10）
-
-主人在 App 里把音色换成 **Elysia_V5Turbo**（`v5turbo` 架构导入 + 换了参考音 + 重调参数），
-需要同步三处。注意 **modelId 没变**（上游是「一个模型目录 = 一个 id」，换名/换参考音不动 id）：
-
-| 项 | App 真源 | 同步后 |
-|---|---|---|
-| modelId | `imported-850dcc44-…`（显示名 `Elysia_V5Turbo`） | 不变 |
-| temperature | 0.7 | ✅ |
-| topK | 90 | ✅ |
-| topP | 1.0 | ✅ |
-| repetitionPenalty | 1.5 | ✅ |
-| speed | 1.0 | ✅ |
-| 参考文本 | `嗨想我了吗？不论何时何地，爱莉希雅都会回应你的期待。` | ✅ |
-| 参考音 | `CharacterModels/…/prompt_wav/reference-66ae74a9-….wav`（539KB） | ✅ 已同步到工作区并部署 |
-
-- **参考音改为「工作区副本 + 自动部署」**：新增 `referenceSource`
-  （`人格/语音样本/Elysia_V5Turbo/ref.wav`）。App 那边的文件名带 UUID、会变，
-  工作区这份才是可备份/可版本化的真源；`ensureReferenceAudio()` 会比对内容哈希，
-  不一致就重新部署到 `files/refs/`（自愈，不再"文件存在就认为对"）。
-- **修掉一个真隐患：语音缓存会发旧音色** 🔴
-  缓存 key 原来只用了 `modelId`。而这次换音色 **modelId 没变** ⇒ 同一句话
-  会命中**旧音色**的 SILK 文件、且永不重新生成，现象就是"改了配置没生效"。
-  现在 key 改为**音色指纹**（引擎 + modelId + 语言 + 生成参数 + 参考文本 +
-  参考音内容哈希），任意一项变化自动失效。实测：同配置命中 72ms、改温度后重新合成 1718ms。
-- `check-voice-config.mjs` 升级：除参数外，现在也**比对参考文本与参考音哈希**，
-  并支持 `--sync` 一键拉取 App 的参考音到工作区。
-
-实跑验证：`Elysia_V5Turbo` 合成成功（32kHz 单声道 16bit，2.56s 音频 / 6.9s 计算），
-完整链路「文字 → WAV → SILK 语音条」通（`speak()` 返回 `silkPath` + `durationSec`）。
-
-### Fixed — 原子写残留自愈（2026-11-20）
-
-`hooks/zz-ensure-workspace.mjs` 启动时清理任务中心 `state/**` 下**超过 1 小时**的
-`*.tmp-*` 残留（原子写「写 tmp → rename」两步之间进程被杀会留下空文件）。
-实测本机攒了 5 个 0 字节残留，被 preflight 判成「原子写异常」。
-现在自动清理并记入 `workspace-dirs.json` 的 `tmpCleaned`（正在写的新 tmp 不会误删）。
-
-### Fixed — 语音参数第二次漂移（2026-11-20）
-
-Voicebox（genie_tts）的 **App UI 配置不会同步给 HTTP API**，所以
-`lib/voice/config.mjs` 的 `genParams` 是手工抄的一份副本。主人在 App 里再调音，
-副本就过期，而**从聊天里听不出来是配置问题**（只觉得"声音不太对"）。
-
-本次实测 App（`/data/data/dev.rinstel.genie_tts/shared_prefs/voice_studio.xml`）
-已调到 `0.91 / 82 / 0.88 / 1.69`，代码副本还停在 `0.5 / 69 / 0.4 / 1.25`：
-
-| 参数 | App 真源 | 旧副本 | 现状 |
-|---|---|---|---|
-| temperature | 0.91 | 0.5 | ✅ 已同步 |
-| topK | 82 | 69 | ✅ 已同步 |
-| topP | 0.88 | 0.4 | ✅ 已同步 |
-| repetitionPenalty | 1.69 | 1.25 | ✅ 已同步 |
-| speed | 1.0 | (未传) | ✅ 已补 |
-| modelId | `imported-850dcc44-…`（elysia_v2Pro） | 同 | ✅ 本来就一致 |
-
-实跑验证：新参数合成 202KB WAV / 9.6s（CPU 模式）。
-
-**防复发**：新增 `维护/05-工具/check-voice-config.mjs` —— 读 App 的 shared_prefs
-与代码副本逐项比对，漂移即退出码 1 并直接打印"该改成什么"。已挂入
-`run-all-checks.mjs` 的【③b 语音参数漂移】，无 root 时降级为提示不阻塞。
-
-### Fixed — P0（2026-11-20）
-
-- **卡片全废：botplay 是唯一不支持扩展包的扩展点** 🔴
-  迁移到扩展包后，`/玩法` 等 12 张卡片全部报
-  `模块文件不存在或读不到: {dataRoot}/.qqbot-extensions/botplay/xxx.mjs`，
-  而 `/玩法` 会静默降级成文字清单（"卡片版发不出来，先看这个清单"）——
-  从聊天界面完全看不出是路径问题。
-  - **根因**（读官方 `dist/features/extension-store.js:247` 确认）：
-    `loadBotplayExtensionModule()` 只从 `{dataRoot}/.qqbot-extensions/botplay/`
-    取**纯文件名**；而 tools/commands/hooks/inbound/outbound 都走
-    `scanExtFiles`/`extDirsFor` 会扫 `extension-packs/<pack>/<kind>/`。
-    botplay 是六个扩展点里唯一漏掉扩展包支持的。
-  - **为什么不直接复制过去**：复制后模块的相对 import（`../lib/pure/card-format.mjs`）
-    会从 `.qqbot-extensions/` 解析，找不到包内 lib，仍然全挂；复制整套 lib 又变成两份真源。
-  - **修法**：给上游加载器打第 8 个 dist 补丁 `QQBotPatch:botplay-pack-fallback`
-    —— 内置目录优先（保持上游语义），找不到再按名字扫各扩展包的 `botplay/`。
-    返回真实文件路径 ⇒ 包内模块的相对 import 照常解析。
-    补丁已存入 `维护/补丁快照/qqbot-1.13.16/` 并在 preflight 加硬校验（marker 丢失即报错）。
-  - 实测 12/12 模块全部从 `extension-packs/bnn-custom/botplay/` 加载成功。
-- **语音缓存写错目录（真 bug，已产生脏数据）**：`lib/voice/index.mjs` 的
-  `BOT_ROOT` 写成 `${DATA_ROOT}/Bot`，而 `DATA_ROOT` 已经是 `.../Bot/dshqqbot`
-  ⇒ 缓存全写进 `.../dshqqbot/Bot/人格/语音缓存/`（实测已生成该嵌套目录）。
-  按规范 §2.2 改为 `${WORKSPACE_ROOT}/Bot`；脏目录已删，7 个正常缓存保留。
-- **人格根双真源**：`lib/io/persona-store.mjs` 自己算 `join(DATA_ROOT,'..','人格')`，
-  与 `lib/dirs.mjs` 的 `PERSONA_ROOT` 是两套推导且不认 env 覆盖
-  ⇒ 用户重定向后「建目录」与「读人格」指向不同目录、人格静默回落默认。现统一为单一真源。
-- **`session_watch_lib` 路径推导**：原来用 `import.meta.url` 上推 4 级拼 `.qqbot-extensions`，
-  不认 `QQBOT_DATA_ROOT`，内置布局下还会落错目录。改由 `pack-paths` 的 `EXT_DATA` 推导。
-- **人格切换状态丢失**：`lib/io/persona-switch.mjs` 的 `saveState()` 无 EPERM 重试，
-  失败时「会话已换、人格没存」，下次回旧人格且无自愈。现在返回 `{ok}` 并让调用方告知用户。
-- **`lib/song/to-silk.mjs` 缺状态变量**（本轮重构引入）：`silkTried` / `silkMod` 未声明
-  ⇒ 点歌发语音时 `ReferenceError`。已补。
-
-### Fixed — 路径与规范（2026-11-20）
-
-- 20 个模块的路径迁移到 `lib/dirs.mjs`：botplay 5 个、commands 4 个、shop/小店/
-  persona-lint/shop-task/lottery/library/song-index/voice-index、会话列表/子会话的诊断路径。
-- 10 处状态文件改原子写：会话列表(3)、子会话、persona-lint、zz-model-default、
-  zz-version-guard、session_watch_lib、weekly-report 的 `history.json`、mood 侧。
-- `@napi-rs/canvas` 迁到 `lib/pure/deps.mjs`（`botplay/pairing.mjs` 原来写死 `~/.dsh/profiles/web/...`）。
-- `botplay/points-board.mjs` 不再用 `ctx.dir.split('.qqbot-extensions')` 反推数据根。
-- `commands/会话列表.mjs` / `子会话.mjs` 不再丢弃 `writeJsonAtomic` 的 `{ok}`。
-- 语音样本参考音去角色名硬编码：按目录扫 `Bot/人格/语音样本/**/*.wav`，或用 `BNN_VOICE_SAMPLE`。
-
-### ⚠️ 重大陷阱（已写进 package.json 顶部注释）
-
-**禁止给本包加 `"type": "module"`。**
-包内含 UMD/CJS 依赖（`lib/lunar/lunar.js`、`lib/song/vendor/mp3dec/*`）。一旦声明
-`type=module`，这些 `.js` 会被当 ESM 解析，UMD 的 `module.exports` 分支失效
-⇒ **黄历静默降级为固定宜忌文案、点歌解码失效**。本包自有代码一律 `.mjs`，不需要该字段。
-（2026-11-20 实际踩过：`/日历` 只剩 3 行，6 个 mock 测试报红。）
-
----
-
-### Fixed — 形态归位审查（2026-11-20）
-
-- **周报脚本迁入包内**：`inbound/weekly-report.mjs` 的子进程依赖
-  `{Bot}/scripts/weekly-report.mjs` 移到 `lib/scripts/weekly-report.mjs`。
-  此前整包不自包含（只拷 `extension-packs/` 会导致 `/周报` 失效），
-  且脚本内写死两个绝对路径。现在默认路径由 `import.meta.url` 上溯推导，
-  调用方显式传 `--dataRoot=` `--out=`。
-- **`session_create` 工具失而复得**：该工具在官方示例目录与包内**两边同时被停用**
-  ⇒ 运行时根本不存在。现将包内那份移出停用列表（官方那份保持停用避免同名重复）。
-- **`commands/小店.mjs` 去写死路径**：`/absolute/path/.../groups.json`
-  → `join(DATA_ROOT, '.qqbot', 'groups.json')`。此前 `QQBOT_DATA_ROOT` 测试隔离在此文件失效。
-- **语音参考音 env 化**：`lib/voice/config.mjs` 的 `referenceAudioPath` / `referenceText`
-  支持 `BNN_VOICE_REF_AUDIO` / `BNN_VOICE_REF_TEXT` 覆盖，换机换角色不必改代码。
-
----
-
-## [1.0.54] - 2026-11-20
-
-### Added
-
-- **开源规范化**：全包零硬编码路径，改用 `lib/pack-paths.mjs` 统一推导
-- **可移植性**：支持 `QQBOT_DATA_ROOT` 环境变量改道（测试隔离/多实例）
-- **隐私脱敏**：移除代码中真实群号与 openid，改为环境变量配置
-  - 周报群：`BNN_WEEKLY_GROUP`
-  - 投票白名单：`BNN_VOTE_END_ALLOWED`
-- MIT LICENSE（含素材/第三方依赖免责说明）
-- 本 CHANGELOG
-
-### Changed
-
-- **扩展点重整**：25 个文件从运行时目录迁移进扩展包
-  - `botplay/` 新增 12 个卡片（此前全在 `.qqbot-extensions/`）
-  - `commands/` +3、`hooks/` +1、`inbound/` +1、`tools/` +5、`lib/` +7
-- `pack-paths.mjs` 新增 `WORKSPACE_ROOT` 导出
-  - 因为 `Bot/人格` 在 `DATA_ROOT` 的上一级，此前推导全部错误
-- 所有 `${DATA_ROOT}/Bot/...` 修正为 `${WORKSPACE_ROOT}/Bot/...`
-
-### Fixed
-
-- **人格切换卡永久失效**：`overlayReady()` 只比对 pid，重启后必然 false
-  - 改为「pid 对不上时，hook 文件存在即认为可用」并自动刷新标记
-- `hooks/zz-tool-security-guard.mjs` 的 `CWD_PREFIX` 路径层级错误
-- 4 个 botplay 模块的 `DATA_ROOT` 命名冲突（`const` 与 `import` 同名）
-- 16 个测试文件的旧路径引用
-
-### Removed
-
-- 运行时 `.qqbot-extensions/` 下 25 个重复副本（已归位扩展包）
-- 代码中 8 处个人署名（改为「主人」通用称谓）
-
----
-
-## [1.0.53] - 2026-11-19
-
-### Added
-
-- **R5.3 爱莉真声**：语音引擎从 CloneTTS 切换到 Voicebox
-  - 支持 GPT-SoVITS 专训权重（`elysia_v2Pro`）
-  - 实测 RTF 0.66-0.79（CPU）
-- **R5.2 真·听歌**：本地曲库点歌
-  - 纯 JS mpg123-decoder（无需 ffmpeg）
-  - 133 首曲库，30 秒裁剪 → SILK 语音
-- `/点歌` 改为免费（原 20 分）
-
-### Fixed
-
-- **语音语速慢一倍**：CloneTTS `speed` 参数有 bug，传了就慢
-  - 改为完全不传该参数
-- 长句不停顿：文本清洗误删句末标点
-
-### Changed
-
-- 点歌交互改为卡片式（🎲 随机 / 📋 列表）
-
----
-
-## [1.0.52] - 2026-11-18
-
-### Added
-
-- **R5.1 修活两个死功能**
-  - `mood-tint`（情绪底色）此前从未生效
-  - `sulk`（小脾气）此前从未触发
-- 积分出口：`/点歌`（20 分）、`/抽奖`（30 分）
-
-### Fixed
-
-- **情绪功能静默失效**：出站扩展读 `ctx.target.peerId`（该字段不存在）
-  - 真实字段是 `ctx.target.targetId`
-  - 此前 726 次诊断记录全部 `samples=0/4`
-
-### Removed
-
-- 称号功能（主人要求）
-
----
-
-## [1.0.51] - 2026-11-17
-
-### Added
-
-- **R5.0 她的小店**
-  - 三档定价（基础 8 / 常规 14 / 进阶 25）
-  - 今日特供（限量）
-  - 精确库存 + 防死锁事务
-- **积分系统**
-  - 签到 +5 / 抽签看手气 / 猜拳赢+2输-1 / 骰子 +1
-  - 跨群通用，每玩法每天 5 次
-- 玩法列表卡 `playground`
-- 签到卡 `daily-checkin`、排行榜卡 `points-board`
-- 命令：`/签到` `/排行榜` `/玩法` `/积分` `/小店`
-
----
-
-## [1.0.50] - 2026-11-15
-
-### Added
-
-- 日历卡 / 猜拳卡 / 抽签卡 / 骰子卡（全部改为 botplay 卡片式）
-- 卡片底部统一「功能按钮」层（日历/骰子/抽签/来张图）
-
-### Changed
-
-- `commands/` 里直接发卡的模式改为走 botplay 事件
-  - 根因：命令发的卡片按钮点了没人认
-
----
-
-## 更早版本
-
-v1.0.0 起的历史变更见仓库 Git 记录。
