@@ -6,7 +6,7 @@
  * ⚠️ 命令上下文的群号字段是 `ctx.caps.peerId`（不是 `ctx.event.peerId`），
  *    已踩过坑；这里用 `lib/pure/card-kit.mjs` 里验证过的 `fireCard`。
  *
- * 历史：2026-11-29 随小店归档一起被移走，2026-11-30 恢复。
+ * 历史：2026-11-29 随小店归档一起被移走，2026-11-30 恢复；小店本身 2026-12-06 删除。
  */
 import { fireCard } from '../lib/pure/card-kit.mjs';
 

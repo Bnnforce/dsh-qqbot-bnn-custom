@@ -40,19 +40,36 @@ const MARKERS = ['P0', 'P0M', 'P0O', 'P0C', 'P0R', 'P0G', 'P0T', 'P1Q'];
  * 偏离写进 persona-lint.json 的 cardBaseline 字段，供事后复查。
  */
 const CARD_BASELINE = Object.freeze({
-  minExamples: 30,          // 当前 42
-  minBytes: 6000,           // 当前约 10KB
-  mustHave: ['神的女儿', '第零律者', '七个手段', '轻是盔甲'],
+  minExamples: 12,          // v10.0 精简版 17 条（v8/v9 是 42 条，格式也不同）
+  minBytes: 6000,           // v10.0 = 9353 字节
+  // ★ 2026-12-06 修：原基线词是给 v8/v9 卡定的（'神的女儿' / '七个手段' 在 v10.0
+  //   已被删除——v10 走"精简版"，那些段落主动去掉了）。基线没跟着卡走，
+  //   于是每次巡检都误报 status=warn，灯永远亮着，等于没有告警。
+  //   现在换成 v10.0 真实存在的身份锚点（各出现 ≥1 次，且都是不可删的核心设定）。
+  mustHave: ['第零律者', '轻是盔甲', '逐火十三英桀', '输出前自检'],
 });
+
+/**
+ * 数角色卡里的范例条数。
+ *
+ * ★ 2026-12-06 修：原来只认 `**群友**` 前缀（v8/v9 的写法）。
+ *   v10.0 把范例改成了代码块 `「问」 → 「答」`，旧正则恒为 0 条 → 每次误报"掉到 0 条"。
+ *   现在两种格式都认，取合计。
+ */
+function countExamples(text) {
+  const legacy = (text.match(/^\*\*群友\*\*/gm) || []).length;   // v8/v9：**群友**：…
+  const compact = (text.match(/^「[^」]*」\s*→/gm) || []).length;  // v10：  「问」 → 「答」
+  return legacy + compact;
+}
 
 /** 检查角色卡是否偏离基线。 */
 export function checkCardBaseline(cardText) {
   const text = String(cardText || '');
   if (!text) return { ok: false, reason: 'card-empty', deviations: ['角色卡为空'] };
   const deviations = [];
-  const examples = (text.match(/^\*\*群友\*\*/gm) || []).length;
+  const examples = countExamples(text);
   if (examples < CARD_BASELINE.minExamples) {
-    deviations.push('示例从 42 条掉到 ' + examples + ' 条');
+    deviations.push('范例从 ' + CARD_BASELINE.minExamples + ' 条掉到 ' + examples + ' 条');
   }
   const bytes = Buffer.byteLength(text, 'utf8');
   if (bytes < CARD_BASELINE.minBytes) {
@@ -102,7 +119,10 @@ function lint(env) {
       cardBaseline,
       status: missing.length || cardCount === 0 || (cardBaseline && !cardBaseline.ok) ? 'warn' : 'ok',
     };
-    const sig = JSON.stringify([row.missing, row.cards, row.emptyCards]);
+    // ★ 2026-12-06 修：sig 原来不含 cardBaseline，导致"角色卡被改坏"这类变化
+    //   永远不会落盘 —— 文件停在旧结果上，告警形同虚设（旧值 status=warn 一直挂着）。
+    //   现在把 cardBaseline 的判定结果也纳入签名。
+    const sig = JSON.stringify([row.missing, row.cards, row.emptyCards, row.cardBaseline]);
     if (sig !== lastSig) {
       mkdirSync(EXT_DATA, { recursive: true });
       writeJsonAtomic(OUT, row);
