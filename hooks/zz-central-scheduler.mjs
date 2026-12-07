@@ -513,7 +513,29 @@ export async function run(env) {
     //   诊断足够。低频任务仍写 start（崩溃时能看出最后在跑哪个慢任务）。
     //   预期：journal 13MB/天 → 6~7MB/天。
     const HIGH_FREQ_TASK_MS = 10_000;
-    const isHighFreq = Number(task.everyMs) > 0 && Number(task.everyMs) <= HIGH_FREQ_TASK_MS;
+    /**
+     * ★★ 2026-12-07 修（第一版改错了，记在这里）：
+     *
+     *   第一版把 `HIGH_FREQ_TASK_MS` 从 10s 提到 60s，想压掉 persona-from-file 的噪音。
+     *   **但那是把三个任务一起压了**：
+     *     · ext-memewiki-adapter (30s)  571 start / 570 ok  ← 每轮都在真干活
+     *     · ext-version-guard    (60s)  286 start / 286 ok  ← 每轮都在真干活
+     *   这两个任务的 start 行有诊断价值（「崩溃时能看出最后在跑哪个」），
+     *   压掉是错的 —— 降噪只该针对**真的在空转**的任务。
+     *
+     *   正解：保持 10s 阈值不动，另设一份**按任务 id 的静默名单**，
+     *   只放进去「绝大多数轮次 no-change」的任务。
+     *
+     *   判断依据（2026-12-07 实测）：
+     *     ext-persona-from-file  552 次里 **0 次 ok** → 加名单
+     *     ext-memewiki-adapter   570/571 是 ok      → 不加
+     *     ext-version-guard      286/286 是 ok      → 不加
+     */
+    const SILENT_START_TASKS = new Set([
+      'ext-persona-from-file',
+    ]);
+    const isHighFreq = (Number(task.everyMs) > 0 && Number(task.everyMs) <= HIGH_FREQ_TASK_MS)
+      || SILENT_START_TASKS.has(task.id);
     if (!isHighFreq) {
       journal({ ts: started, taskId: task.id, owner: task.owner, run: task.run, event: 'start', reason: dueInfo.reason });
     }
@@ -587,15 +609,45 @@ export async function run(env) {
     if (outcome === 'ok') {
       engine.stats.ran += 1;
       engine.stats.lastRunAt = nowMs;
+      // ★ 2026-12-07：真的干了事 → 清空该任务的 no-change 连击计数。
+      //   否则计数会一路涨上去，且下次再进入 no-change 时不会从 1 重新报。
+      try { engine.noChangeStreak?.delete(task.id); } catch { /* ignore */ }
       journal({ ts: nowMs, taskId: task.id, owner: task.owner, run: task.run, event: 'ok', ms, reason: dueInfo.reason });
       info(`[任务中心] ✓ ${task.id}（${ms}ms，${dueInfo.reason}）`);
     } else if (outcome === 'skip') {
-      // 正常但无事可做（例如"人格内容没变，无需同步"）——**不是失败**，只在流水里记一笔。
+      // 正常但无事可做（例如"人格内容没变，无需同步"）——**不是失败**。
       engine.stats.skipped += 1;
-      journal({
-        ts: nowMs, taskId: task.id, owner: task.owner, run: task.run,
-        event: 'skip', reason: 'no-change', ms, detail: dueInfo.reason,
-      });
+      /**
+       * ★★ 2026-12-07 修：`skip:no-change` 加节流（原来每轮都写）。
+       *
+       *   实测证据（2026-12-07 单日）：
+       *     ext-persona-from-file  485 次 start + 489 次 skip  = 974 行
+       *     ⇒ 占当日 journal 的 **20.5%**，全是"查了、没变"
+       *     一个月 ≈ 1.4 万条纯噪音，还拖着 FUSE 写盘。
+       *
+       *   它 30 秒一轮（everyMs=30000），**越过了 start 行的 10s 降噪阈值**，
+       *   所以 start 和 skip 两条都写 ⇒ 每轮 2 行。
+       *
+       *   策略：**连续 no-change 只在"第一次 + 每 N 次"写**，其余静默。
+       *     · 第一次变化后立刻恢复逐条记录（不丢事件）
+       *     · N 取 100 → 30s 任务约 50 分钟留一个心跳，证明"还活着"
+       *     · 状态**变了**（下一轮 !no-change）时把计数清空
+       *
+       *   ⚠️ 不影响 `ok` / `fail` —— 那两类永远逐条记，诊断价值不同。
+       */
+      const NO_CHANGE_LOG_EVERY = 100;
+      const prev = engine.noChangeStreak?.get(task.id) ?? 0;
+      const streak = prev + 1;
+      if (!engine.noChangeStreak) engine.noChangeStreak = new Map();
+      engine.noChangeStreak.set(task.id, streak);
+      const shouldLog = streak === 1 || streak % NO_CHANGE_LOG_EVERY === 0;
+      if (shouldLog) {
+        journal({
+          ts: nowMs, taskId: task.id, owner: task.owner, run: task.run,
+          event: 'skip', reason: 'no-change', ms, detail: dueInfo.reason,
+          ...(streak > 1 ? { streak } : {}),
+        });
+      }
     } else {
       engine.stats.failed += 1;
       journal({ ts: nowMs, taskId: task.id, owner: task.owner, run: task.run, event: 'fail', ms, reason: dueInfo.reason, error: errMsg });

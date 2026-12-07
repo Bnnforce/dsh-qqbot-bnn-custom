@@ -21,7 +21,7 @@ import { extractEventsDetailed } from '../lib/chronicle/extract.mjs';
 import { appendEvents, readEvents, writeChronicle, readChronicle } from '../lib/chronicle/store.mjs';
 import { buildChroniclePrompt, buildChronicleSystem, sanitizeChronicleText } from '../lib/chronicle/narrative.mjs';
 import { writeJsonAtomic, readJsonSafe } from '../lib/pure/atomic.mjs';
-import { barePeerId } from '../lib/peer-id.mjs';
+import { callHostLlm } from '../lib/pure/llm-call.mjs';
 
 const name = 'chronicle-task';
 
@@ -100,8 +100,9 @@ export async function run(env) {
 
       for (const gid of groups) {
         try {
+          // ★ 2026-12-07：没有当天消息也要继续 —— 否则「补写编年史」永远等不到时机
+          //   （原来的 continue 让这种群连每周重写的机会都没有）。
           const messages = readDayMessages(gid, dateStr);
-          if (!messages.length) continue;
 
           // ① 纯算法提取（零 LLM）
           const { events, stats } = extractEventsDetailed(messages, { date: dateStr });
@@ -110,6 +111,7 @@ export async function run(env) {
           qualified += ok.length;
 
           if (ok.length) appendEvents(gid, ok);
+          if (!messages.length) diag('no-messages-today', { gid: gid.slice(0, 8) });
           if (stats?.warnings?.length) diag('extract-warn', { gid: gid.slice(0, 8), warnings: stats.warnings.slice(0, 3) });
 
           // ② 每周最多重写一次编年史
@@ -156,19 +158,29 @@ export async function run(env) {
  */
 async function generateNarrative(env, gid, events) {
   try {
-    // 复用项目的 wakeTo 思路：让宿主生成，不自己调 LLM（扩展 hook 够不到 llm 服务）
-    const wakeTo = env?.wakeTo;
-    if (typeof wakeTo !== 'function') {
-      diag('narrative-no-wake', { gid: gid.slice(0, 8) });
+    // ★★ 2026-12-07 重写（真 bug）：
+    //   原实现走 wakeTo 让宿主代写，然后**无条件 return null** —— 即使唤醒成功，
+    //   正文也不会落到本地，于是 tick 永远 rewritten=0，编年史永远空转。
+    //   现在直接调 LLM 生成 + sanitize 后返回，由调用方 writeChronicle 落盘。
+    const prompt = buildChroniclePrompt(gid, events);
+    const raw = await callHostLlm(env, {
+      system: buildChronicleSystem(),
+      prompt,
+      maxTokens: 800,
+      timeoutMs: 30_000,
+      tag: 'chronicle',
+    });
+    if (!raw) {
+      diag('narrative-llm-empty', { gid: gid.slice(0, 8) });
       return null;
     }
-    const prompt = buildChroniclePrompt(gid, events);
-    // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
-    const sent = await wakeTo('group', barePeerId(gid), prompt);
-    if (sent === false) return null;
-    // wake 成功：正文由宿主生成，本地不落（下次读到的是旧版，等人工或后续同步）
-    diag('narrative-woken', { gid: gid.slice(0, 8) });
-    return null;  // 返回 null 让调用方保留旧版
+    const text = sanitizeChronicleText(raw);
+    if (!text || !String(text).trim()) {
+      diag('narrative-empty-after-clean', { gid: gid.slice(0, 8) });
+      return null;
+    }
+    diag('narrative-generated', { gid: gid.slice(0, 8), len: text.length });
+    return text;
   } catch (e) {
     diag('narrative-throw', { gid: gid.slice(0, 8), err: e instanceof Error ? e.message : String(e) });
     return null;

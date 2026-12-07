@@ -90,6 +90,30 @@ const DEVICE_TOOLS = new Set([
 ]);
 
 /**
+ * 搜索/抓取类工具 —— 唯一受「轮数限制」管辖的一组（2026-12-07）。
+ *
+ * 为什么单独列：这类工具**每个都能触一次 LLM 回合**，而且边际收益递减极快。
+ * 实测一次「分析聊天记录」的回合调了 5+ 次网络工具、烧 3 分 40 秒，
+ * 后几轮基本没拿到新信息 —— 主人原话「没有及时收手」。
+ *
+ * ⚠️ 别把 bash/read 之类放进来：那些是干活，不是查资料，卡轮数会把她绑死。
+ */
+const SEARCH_TOOLS = new Set([
+  'web_search', 'web_fetch',
+  'bing_search', 'bili_watch',
+  'x_search',
+]);
+
+/** 单回合最多允许的搜索次数。超过就拒绝并提示收手。 */
+const MAX_SEARCH_ROUNDS = 6;
+
+/** 距上次搜索超过这么久 → 视为新回合，计数归零。 */
+const ROUND_RESET_MS = 10 * 60 * 1000;
+
+/** 每 agent 的搜索计数（agentId → {count, lastAt}）。有界，超 200 清最旧一半。 */
+const searchRounds = new Map();
+
+/**
  * 「重工具」清单：会往磁盘落东西/跑命令的工具（2026-11-02 主人新要求）。
  *
  * 主人原话：「在群聊环境中，她过于喜欢主动写文件。除非主人明确说出"写进文件/新建文档/
@@ -642,6 +666,53 @@ function guard(exec) {
           note(`DENY owner-only name=${name} sender=${entry?.senderId ?? '?'}`);
           return '你还没有该权限哦';
         }
+
+      // ═══════════════════════════════════════════════════════════════════════
+      // ★★ 2026-12-07 新增：工具调用轮数限制（防「搜索不收手」）
+      //
+      //   主人真机反馈：「搜索的行为没有及时收手，还是直接搜索了四轮，而且
+      //   很多都是不具备信息增量的信息，它也没有综合利用起来」。
+      //
+      //   根因：上游和扩展包**都没有任何工具调用轮数上限**。
+      //   模型（尤其开了搜索）会一直调 web_search / web_fetch，
+      //   每轮都是新的 LLM 调用 ⇒ 又慢又烧钱，而且后几轮基本零增量。
+      //
+      //   实测本机：一次「分析两段聊天记录」的回合烧了 3 分 40 秒、
+      //   调用 5+ 次网络工具、最后做的事 5 分钟。
+      //
+      // ── 设计（保守，只拦「明显空转」）─────────────────────────────────────
+      //
+      //   · 只对**搜索/抓取类**工具计数，其它工具不限制
+      //   · 同一个 agent 的同一个回合内累计
+      //   · 超过 SOFT_CAP 次 → 拒绝并给一句「换个法子」的提示
+      //   · 不硬掐死（SOFT_CAP 给到 6，一般人 2-3 次就够）
+      //
+      //   ⚠️ 为什么不设得更低：她有时候确实要连查几个不同来源才能
+      //   交叉验证（尤其群里传谣言时）。6 次是「明显过分」的边界。
+      // ═══════════════════════════════════════════════════════════════════════
+      if (SEARCH_TOOLS.has(name)) {
+        try {
+          const agentId = String(exec?.agent?.id ?? exec?.agent?.session?.id ?? 'anon');
+          const key = agentId;
+          const now = Date.now();
+          // 回合切换判定：距上次搜索 > ROUND_RESET_MS 视为新回合
+          const rec = searchRounds.get(key);
+          let count = 1;
+          if (rec && now - rec.lastAt < ROUND_RESET_MS) count = rec.count + 1;
+          searchRounds.set(key, { count, lastAt: now });
+          // 表可能无限长 → 超阈值时清掉最旧的一批
+          if (searchRounds.size > 200) {
+            const oldest = [...searchRounds.entries()].sort((a, b) => a[1].lastAt - b[1].lastAt).slice(0, 100);
+            for (const [k] of oldest) searchRounds.delete(k);
+          }
+          if (count > MAX_SEARCH_ROUNDS) {
+            note(`DENY search-rounds name=${name} count=${count} agent=${agentId.slice(0, 12)}`);
+            return `这条消息已经查了 ${count - 1} 次了。\n` +
+              '如果还没查到有用的，说明再查也查不到了 —— 用现在手上的信息直接回答，\n' +
+              '或者告诉对方"这个我查不到"。不要再调搜索工具了。';
+          }
+        } catch { /* 计数失败不阻断工具 */ }
+      }
 
       // 其余一律放行（这就是「放开」）
       return undefined;

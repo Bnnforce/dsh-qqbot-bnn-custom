@@ -234,40 +234,35 @@ async function doRun(args = {}, env = {}, exec) {
 
     /* ── 可选：发卡片 ── */
     //
-    // ★★ 2026-12-02 修（主人实测：B站分享不再显示卡片）：
-    //
-    //   根因：QQ 群聊发图文卡片必须有「被动回复窗口」——群友 5 分钟内说过话，
-    //   机器人才能带 msg_id 回复。而主动逛多在凌晨跑，群里没人 ⇒ 卡片必然失败
-    //   ⇒ 降级成纯文本 + 丑预览（日志里 6 次「官方 card 返回 false」）。
-    //
-    //   现在：发之前先查窗口。
-    //     · 有窗口 → 正常发卡片
-    //     · 没窗口 → **不发**，并明确告诉模型「现在发不了卡片，只说话就行」
-    //   （硬发只会得到降级文本，反而更难看，还浪费一次发送配额）
+    // ── 可选：发图文卡片 ──
+    //   历史：2026-12-02 曾加「5 分钟被动回复窗口」门禁（没窗口就不发），
+    //   2026-12-07 已移除 —— 理由是那道门禁把卡片变成了一整段裸链接，
+    //   比降级形态更难看。详细论证见下面的 ★★ 注释。
     let shared = null;
-    let shareSkipped = '';
     if (args?.share === true) {
       try {
-        const ga = await import('../lib/io/group-activity.mjs');
-        const gid = String(ctx?.message?.groupOpenid ?? ctx?.groupId ?? ctx?.peerId ?? '');
-        const dataRoot = String(ctx?.dataRoot ?? '');
-        const win = gid && dataRoot
-          ? ga.hasReplyWindow({ dataRoot, gid })
-          : { has: false, ageMs: Infinity };
-        if (!win.has) {
-          shareSkipped = win.lastAt
-            ? '群里已经 ' + Math.round(win.ageMs / 60000) + ' 分钟没人说话了，发图文卡片会失败（QQ 要求 5 分钟内有人说话）。'
-            : '这个群今天还没有人说话，发图文卡片会失败（QQ 要求 5 分钟内有人说话）。';
-          shared = { ok: false, form: 'skipped', reason: 'no-reply-window' };
+        // ★★ 2026-12-07 二次修（主人实测：B站分享退化成整段裸链接，观感很差）：
+        //
+        //   上一版在这里查「5 分钟被动回复窗口」，没窗口就 form='skipped' 直接不发，
+        //   再由 buildHint 告诉模型「改用一句话说，带上标题和链接就够了」。
+        //   于是模型把 URL 原样念出来 —— 而 56-roam-clean 的 sanitizeOutput 只剥
+        //   `[文字](url)` 形态的 markdown 链接，**裸 URL 不剥** ⇒ 群里出现一整条长链接。
+        //
+        //   查上游 bootstrap.js 后确认这道门禁是**多余且有害**的：
+        //   sendMarkdown 内部已有完整降级链
+        //     被动 msgId 被拒 → 去掉 msgId 转主动 → 纯文本 → is_wakeup 召回通道
+        //   窗口过期它自己会处理，不需要我们提前放弃。
+        //
+        //   现在照插件市场 bili-share 的做法：**无条件尝试发卡**，
+        //   失败由 caps.card 内部降级成「markdown + 封面图」（有图，不是裸链接）。
+        const { buildCard, sendCard } = await import('../lib/roam/card.mjs');
+        const built = buildCard(result.meta, { text: '' });
+        if (built.ok) {
+          shared = await sendCard(ctx, built.card);
         } else {
-          const { buildCard, sendCard } = await import('../lib/roam/card.mjs');
-          const built = buildCard(result.meta, { text: '' });
-          if (built.ok) {
-            shared = await sendCard(ctx, built.card);
-          } else {
-            shared = { ok: false, form: 'none', reason: built.reason };
-          }
+          shared = { ok: false, form: 'none', reason: built.reason };
         }
+        diagSafe('[卡] ' + result.bvid + ' form=' + String(shared?.form) + ' ok=' + String(shared?.ok));
       } catch (e) {
         shared = { ok: false, form: 'none', reason: String(e?.message || e) };
       }
@@ -292,7 +287,7 @@ async function doRun(args = {}, env = {}, exec) {
       images: imageCount,
       levels: result.levels,
       ...(result.fromCache ? { fromCache: true } : {}),
-      hint: buildHint(result, shared, shareSkipped),
+      hint: buildHint(result, shared),
       ...(shared ? { shared } : {}),
     };
 
@@ -305,17 +300,17 @@ async function doRun(args = {}, env = {}, exec) {
  * @param {object} result
  * @returns {string}
  */
-function buildHint(result, shared, shareSkipped) {
+function buildHint(result, shared) {
   const hasSub = result.levels?.subs === 'ok';
   const hasImg = result.levels?.frames === 'ok';
 
-  // ★ 2026-12-02：卡片因「无被动回复窗口」被跳过。
-  //   此时**绝不让她再试**（重试还是失败），也不要假装发过。
-  //   把视频信息用文字说清楚（标题 + 链接），这样群友仍能点开看。
-  if (shared?.form === 'skipped') {
-    return (shareSkipped || '现在发不了卡片。')
-      + ' 改用一句自然的推荐语把视频说给群友（带上标题和链接就够了），'
-      + '不要提「卡片」「发送失败」这类技术词，也不要再调 share。';
+  // ★★ 2026-12-07 修（主人实测：退化成整段裸链接，观感很差）：
+  //   原 skipped 分支让模型「带上标题和链接就够了」—— 它照做，于是群里出现长 URL。
+  //   现在卡片已改为无条件尝试 + 底层自动降级（markdown + 封面），
+  //   同一条链路上**不需要也不允许**模型念 URL。
+  if (shared && shared.ok === false) {
+    return '视频看完了。用一句自然的推荐语说给群友（不超过 40 字）。'
+      + '⚠️ 绝对不要输出任何 URL 或链接，不要提「卡片」「发送失败」这类技术词，也不要再调 share。';
   }
 
   // ⚠️ 方案 A：卡片已发时，只补一句话，**不要重复报标题**

@@ -96,7 +96,20 @@ const DENY = [
   //   上下文丢弃：群里丢掉会话上下文 = 她失忆，属于越界能力。
   'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query',
   'dshmarketplace_search', 'dshmarketplace_install',
-  'context_memo', 'context_compact', 'context_drop',
+  // ★★ 2026-12-07 修（真机事故，主人截图）：
+  //   `context_memo` 原来在这里被裁 —— 但它是「无上下文模式下 AI 自己的备忘」的
+  //   **唯一写入通道**（contextlessMode=true、contextlessSmart=true）。
+  //   裁掉的后果实测：
+  //     · 备忘只剩读、写不进去 → 内容停在旧日期
+  //     · 注入侧 memoForInject() 没有任何时效判断（从后往前取到字数上限）
+  //     · 于是 42 天前的「近期在改 QQ bot 插件」被当成**现状**注入
+  //   主人原话：「它的信息注入是已经缺少时效性的」。根因就在这一行。
+  //
+  //   继续拦的是 context_compact / context_drop —— 那两个是**丢弃历史**，
+  //   群里让她主动丢上下文 = 让她失忆，属于越界能力。
+  //   context_memo 只是「记一条自己看的笔记」，风险等级完全不同。
+  // CONTEXT_MEMO_FIX_20261207
+  'context_compact', 'context_drop',
 
   // ── ③ 多智能体/编排：guard 里也在 ALWAYS_DENY_TOOLS，这里同步隐藏省 token ──
   'subagent', 'subagent_fork', 'workflow', 'ralph',

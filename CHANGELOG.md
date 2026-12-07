@@ -17,6 +17,34 @@
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-07
+
+### Added
+- `lib/pure/llm-call.mjs`：扩展 hook 直调宿主 LLM 的统一入口
+  （此前日记/编年史够不到 llm 服务，只能退化成写占位）。
+
+### Fixed
+- **日记**：`diary-task.mjs` 补上 `EXT_DATA` / `dirname` 导入 —— 未定义标识符让
+  `diagDiary()` 每次调用都抛 ReferenceError 且被静默吞掉，导致「唤醒诊断 0 条日志」，
+  让上一轮误判成「wakeTo 没被调用」。同时删掉占位日记分支：拿不到内容时不再写假日记、
+  不再打 `state.last` 标记（原来会永久跳过当天）。
+- **编年史**：`generateNarrative()` 原来唤醒成功后**无条件 return null**，
+  正文永远落不了地（`rewritten` 恒为 0）；改直调 LLM 生成后落盘。
+- **编年史清洗**：新增 `stripMetaInstruction()` —— 模型偶尔会先复述一遍写作要求
+  再写正文，那段元指令会原样进群史。
+- **收流**：`llm-call` / `llm-host` / `diary/llm` 三处收流把 `reasoning-delta`
+  （思考过程）当成正文拼了进去。官方 `joinAssistantStreamText()` 明确只取 text-delta。
+- **任务调度**：`sweepStaleLeases()` 现在也清理进程被杀时留下的
+  `<task>.json.tmp-<pid>-<ts>` 中间文件（原来只认 `.json`，这些永久残留）。
+- **B 站分享**：删掉「无被动回复窗口就不发卡」的前置门禁 —— 它会退化成让模型
+  念出一整条裸链接。改为无条件发卡，失败由底层降级成 markdown + 封面。
+- **出站清洗**：裸 URL 现在也纳入脏特征并剥离（此前只认 markdown 链接形态）。
+
+### Changed
+- `tasks.json` 里 `ext-chronicle` 从 `interval 24h` 改为 `daily 23:10`
+  （原配置在「启动播种基准 → 等 24 小时」之间被频繁重启打断，journal 里记录数一直是 0）。
+
+
 ## [2.11.0] - 2026-12-05
 
 ### Added — 任务中心三层总闸（开关终于真的能开关）

@@ -39,7 +39,14 @@ export const name = 'roam-clean';
  *
  * ⚠️ 这里刻意写得宽（误判只是多走一次清洗，不漏判才是关键）。
  */
-const DIRTY = /<\/?[a-z][^>]{0,80}>|<@!?[^>]{0,60}>|\[[^\]]{1,80}\]\([^)]{0,200}\)|\*\*|__|(^|\n)#+\s/;
+const DIRTY = new RegExp(
+  '<\\/?[a-z][^>]{0,80}>'          // HTML 标签
+  + '|<@!?[^>]{0,60}>'             // 编造的 @ 标记
+  + '|\\[[^\\]]{1,80}\\]\\([^)]{0,200}\\)'  // markdown 链接
+  + '|\\*\\*|__'                    // 粗体/下划线
+  + '|(^|\\n)#+\\s'                  // 行首标题
+  + '|https?:\\/\\/\\S{6,}'         // ★ 2026-12-07：裸 URL
+);
 
 export default async function onOutbound(ctx, next) {
   try {
@@ -104,6 +111,33 @@ if (ctx?.phase === 'turnEnd') return next();
 
     // ④.5) 把保护标记放回去
     let cleaned = cleanedMasked.replace(/\u0000(\d+)\u0000/g, (_m, i) => holders[Number(i)] ?? '');
+
+    // ④.6) ★ 2026-12-07：剥掉裸 URL。
+    //
+    //   实测最刺眼的一种：主动逛分享 B站视频时，模型直接把
+    //   `https://www.bilibili.com/video/BV1xx...` 念了出来 —— 群里一整条长链接。
+    //   sanitizeOutput 只剥 `[文字](url)` 形态，裸 URL 原样留着。
+    //
+    //   为什么是删而不是留：卡片/封面由 bili_watch 的 caps.card 负责发，
+    //   正文只需要她自己的感受。留着链接只会让消息变丑，且卡片已带跳转。
+    //
+    //   ⚠️ 只删「纯 URL」，不删 QQ 的合法标记：@ / [rf:] / [MEDIA:] 已在 ③.5 mask，
+    //      放回来后不受这里影响（它们的形态不含 http://）。
+    if (/https?:\/\//.test(cleaned)) {
+      const before = cleaned;
+      // ⚠️ 字符集必须排除中文标点：`\S` 会把紧跟的「。」「，」一起吞进 URL，
+      //    实测「别看了 https://xxx。」清洗后变成「别看了」—— 句号被吃掉了。
+      const URL_CHAR = '[^\\s。，、！？；：（）【】「」『』《》…—]';
+      cleaned = cleaned
+        // 先去掉 markdown 图片/链接残壳，避免删 URL 后留下 `[]()`
+        .replace(new RegExp('!?\\[([^\\]]{0,40})\\]\\(\\s*https?:\\/\\/' + URL_CHAR + '*\\s*\\)', 'g'), '$1')
+        .replace(new RegExp('https?:\\/\\/' + URL_CHAR + '{4,}', 'g'), '')
+        // 删完可能留下连续空白 / 孤立标点，收拾干净
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/\s+([，。！？、,.!?])/g, '$1')
+        .trim();
+      if (cleaned !== before) diag('[清洗] 剥离裸链接: ' + before.slice(0, 60).replace(/\n/g, ' '));
+    }
 
     // ⑤ 洗完没内容 → 拦下不发（避免空消息）
     if (!cleaned.trim()) {

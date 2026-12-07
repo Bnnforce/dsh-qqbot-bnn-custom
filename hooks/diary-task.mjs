@@ -25,7 +25,7 @@
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { defaultPersona } from '../lib/io/persona-store.mjs';
 import { currentPersonaOf } from '../lib/io/persona-path.mjs';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
@@ -33,6 +33,7 @@ import { generateDiary } from '../lib/diary/llm.mjs';
 import { writeDiary, readDiary, ymdOf } from '../lib/diary/store.mjs';
 import { readGroupEvents } from '../lib/diary/group-history.mjs';
 import { barePeerId } from '../lib/peer-id.mjs';
+import { EXT_DATA } from '../lib/pack-paths.mjs';
 
 export const name = 'diary-task';
 
@@ -99,15 +100,6 @@ function groupHasChatToday(root, gid, date) {
     const p = join(groupsRoot(root), `group_${gid}`, `${date}.jsonl`);
     return !!readFileSync(p, 'utf8').trim();
   } catch { return false; }
-}
-
-/** 占位日记（LLM 失败时）。 */
-function placeholderDiary(persona) {
-  return [
-    `（今天${persona}没能写成日记。）`,
-    '',
-    '可能是忙，也可能只是忘了。明天再写吧。',
-  ].join('\n');
 }
 
 /** 可单测：到点后逐群写日记。 */
@@ -214,34 +206,30 @@ export async function checkAndWrite(env, now = new Date()) {
       //   正确方案：用宿主提供的 env.wakeTo(scope, peerId, text)。
       //   它把一条消息注入指定会话，AI 带着完整人格+上下文自己写并回复到 QQ。
       //   ⇒ LLM 调用是宿主的事。
+      // ★★ 2026-12-07 二次修（原因见下）：
+      //   LLM 拿不到时原来走 wakeTo 让宿主代写，但**宿主那条回合里没有任何东西
+      //   会把正文写进 人格/日记/**，而这里又把 state.last 打了标记 ⇒
+      //   当天永久跳过，日记文件整天不更新。唤醒成功 ≠ 日记写成。
+      //   现在：直接在这里调 LLM 生成 + 自己落盘；LLM 仍不可用才退回唤醒
+      //   （唤醒只保证她在群里说句话，日记文件照旧不动，但至少不静默）。
       if (!content || !content.trim()) {
-        const wakeTo = env?.wakeTo;
-        let woken = false;
+        diagDiary('llm-unavailable', gid, date);
+        // 兜底：唤她在群里说一句（不写文件，也不记账 —— 下一拍还会重试）
+        const wakeTo = env?.caps?.wakeTo ?? env?.wakeTo;
         if (typeof wakeTo === 'function') {
           try {
             const prompt = buildDiaryWakePrompt(persona, events, date);
-            // ★ 2026-12-07 修：peerId 必须剥掉 group_ 前缀（见 lib/peer-id.mjs）
-            woken = (await wakeTo('group', barePeerId(gid), prompt)) !== false;
-            if (woken) diagDiary('wake-sent', gid, date);
+            const woken = (await wakeTo('group', barePeerId(gid), prompt)) !== false;
+            diagDiary(woken ? 'wake-sent' : 'wake-false', gid, date);
           } catch (e) {
             diagDiary('wake-throw', gid, date, e instanceof Error ? e.message : String(e));
           }
-        }
-        if (!woken) {
+        } else {
           diagDiary('wake-unavailable', gid, date);
-          content = placeholderDiary(persona);
         }
+        results.push({ gid, persona, status: 'no-content' });
+        continue;   // ★ 不记账：下一拍（5 分钟后）还能重试
       }
-
-    // wake 已发出：日记正文由宿主在正常回合里生成并回复。
-    // 我们这边不写占位、也不记账（避免留下假日记 + 阻塞明天重试）。
-    if (content === null) {
-      // ★ 必须记账，否则下一拍 tick 还会认为「今天没写」⇒ 重复唤醒刷屏。
-      state.last[key] = new Date().toISOString();
-      results.push({ gid, persona, status: "woken" });
-      writeJson(stateFile, state);
-      continue;
-    }
 
     // 落盘（原子写）
     // 防御：content 必须是字符串（历史上出过写入字面量 null 的事故）。
