@@ -17,6 +17,99 @@
 
 ## [Unreleased]
 
+## [2.17.0] - 2026-12-08
+
+### 新增 — 自主造物走**独立会话**，不再占用群聊
+
+**问题**：「会话自主维护时会占用聊天会话导致聊天暂时失效」
+
+**根因**：`self-create-task` 的唤醒是 `caps.wakeTo()` =
+`record.agent.followup(message)` —— 让 agent 在**群聊会话**里跑一个新回合。
+会话同一时刻只能跑一个回合，于是造物一跑，群友发消息就要排队。
+
+### ★ 关键发现：不需要改上游，只是插件没声明 inject
+
+之前探针显示 `ctx.get('sessionController')` 恒为 `undefined`，
+一度以为「hooks 拿不到建会话能力，必须改上游」。
+
+**读 DSH 源码才发现真相**（`dsh-cordis-host-runner/lib/index.js:627`）：
+
+```js
+const denyRead = (prop) => {
+  if (ctx.get(prop) !== void 0)
+    return rejectGuard(reportFailure,
+      \`service "\${prop}" is not injected. Declare it: inject: ['\${prop}', …]\`);
+  ...
+}
+```
+
+**沙箱 ctx 只暴露声明过 `inject` 的服务。** 这是 cordis 的依赖契约，不是权限问题。
+
+给插件加上声明后，探针立刻翻转：
+
+| 服务 | 加 inject 前 | 加之后 |
+|---|---|---|
+| `sessionController` | undefined | **OK + createSession** |
+| `workspaceRegistry` | undefined | **OK** |
+| `agents` | undefined | **OK** |
+
+### 实现（两层）
+
+**插件侧**（`dsh-bnnbotbox/lib/index.js`）：
+
+```js
+export const inject = ['systemPrompt', 'llm', 'tools', 'sessionController'];
+// 挂桥（与 llm 桥同款）
+globalThis[Symbol.for('bnnbotbox.sessionController.v1')] = { sc, at };
+```
+
+**扩展侧**（新建 `lib/pure/sub-session.mjs`）：
+
+```js
+runDetached(env, { task, label, timeoutMs })
+```
+
+链路（读源码逐步确认）：
+
+1. `sc.createSession({ cwd })` → 返回 `{ agent, agentPreset }`
+2. `agent.session.snapshotEvents()` 记起点
+3. `agent.followup(createUserMessage({...}))` 投喂任务
+4. 轮询等 `turn/end`
+5. `finalAssistantOutput(events)` 收正文
+
+### 改了哪个任务（重要：只改了 1 个）
+
+排查发现**大部分 hook 本来就该用 `wakeTo`**：
+
+| hook | 性质 | 是否改 |
+|---|---|---|
+| **self-create（造物）** | 后台任务，产出物才重要 | ✅ **改了** |
+| chronicle（群史） | 已改为直调 LLM | 本来就不占 |
+| diary（日记） | 已改为直调 LLM | 本来就不占 |
+| self-bored（无聊） | 本质是聊天 | ❌ 不改 |
+| roam / birthday / autonomy-inbox / r4-heartbeat / wake-lottery | 要发言/发卡 | ❌ 不改 |
+
+**只有造物是「后台任务 + 走 wakeTo」的组合**，所以只改它。
+
+### 降级
+
+任何一环失败都回落 `wakeTo`（行为退化成现状，不崩）：
+
+| 事件 | 含义 |
+|---|---|
+| `detached-unavailable` | 桥不存在（插件没挂上） |
+| `detached-skip` | 建会话/投喂失败 |
+| `detached-error` | 抛异常 |
+| `detached-ok` | 成功（附 sessionId / ms / chars） |
+
+### 验证
+
+- 288 个 `.mjs` 语法全过
+- `test/smoke.mjs` **57/57 通过**
+- `sub-session.mjs` 可加载，`canRunDetached()` 正确返回 `no-sessionController-bridge`（隔离进程无桥，符合预期）
+
+---
+
 ## [2.16.3] - 2026-12-08
 
 ### 诊断 — 日记拿不到 LLM，加细粒度取证
@@ -1284,30 +1377,3 @@ svcOf(kernel, 'llm')    → ✅ 拿到桥接的 llm
 ## [1.0.71] - 2026-11-25
 
 ### 新增
-- **关系可见（缺口 3）**：新增 `lib/pair-relation/`（`infer.mjs` 纯推断 + `store.mjs` 原子存储）
-  + `inbound/pair-relation-track.mjs` 入站钩子。从「谁 @ 了谁」「相邻发言」累计群内
-  「人与人」的 close 关系（≥10 次互动），与现有「她→人」单向好感度分开存。
-  铁律：只从互动推断，不从情绪（不做 friction）。数据落 `{EXT_DATA}/pair-relations/<gid>.json`。
-- **人格观察报告（缺口 6）**：新增 `lib/persona-observation/build.mjs`（纯函数：情绪走势/主动程度/
-  关系变化 → Markdown）+ `hooks/persona-observation-task.mjs`（每 2 周一份只读报告）。
-  报告只读、不自动改角色卡；脱敏铁律（不出现 openid/真名）；零 LLM 调用（纯统计汇总）。
-
-### 决策
-- 召回措辞挂点**本版降级**：先让关系数据落盘并在观察报告里可见，等 close 关系稳定产出
-  再考虑措辞注入（侵入 system prompt 风险大、收益延后）。
-
-## [1.0.70] - 2026-11-25
-
-### 修复
-- **主动心跳吞话**：拆分气泡后在心跳回合只发出最后一段，第一段凭空消失。
-  现象：模型输出两段 → 群里只有第二段；`msg-history` 无第一段记录，
-  但 dedupe 台账（`recent-replies.json`）记的是**拆分前完整原文**。
-  - 已排除：拆段逻辑本身正确（真实文本可正确拆 2 条）；出站链
-    `45/47/50/55/56/99` 六个 hook 对第一段均放行；`ctx.rewrite(first)` 返回 true。
-  - 未定位：第一段未到达 QQ 的环节。
-  - 处置：**关闭气泡拆分**（`DEFAULT_CONFIG.enabled = false`），整段作为单条发出。
-    恢复方法：`split-bubbles-config.json` 写 `"enabled": true`。
-
-### 变更（开源上架准备）
-- 真实群号 `688E3805` → `AAAA0001`、openid 片段 `8648A8EF` → `XXXXXXXX`（注释脱敏）
-- 删除调试残留 `.c.json`（65KB GitHub API 快照）

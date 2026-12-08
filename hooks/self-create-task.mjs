@@ -1024,6 +1024,63 @@ function pickAnotherGroup(exclude) {
 async function wakeHerUp(env, work, ctx = {}) {
   try {
     const caps = env?.caps ?? env ?? {};
+
+    // ★★ 2026-12-08：**优先走独立会话**（不占用群聊会话）。
+    //
+    //   为什么：`wakeTo` = `agent.followup()`，它让 agent 在**群聊会话**里
+    //   跑一个新回合。自主造物要改代码、跑测试，可能跑很久 ——
+    //   这期间群友发消息就得排队。
+    //
+    //   独立会话没有这个问题：另起一个 agent，产出物自己收，
+    //   群聊那条完全不受影响。
+    //
+    //   失败就回落 wakeTo（行为退化成现状，但不崩）。
+    try {
+      const { canRunDetached, runDetached } = await import('../lib/pure/sub-session.mjs');
+      const can = canRunDetached();
+      if (can.ok) {
+        // 把"该做什么"整理成一段任务描述
+        const taskLines = [
+          '你现在有一次**独立的自我改进时间**（这次不占用群聊会话，做完把结果交给调用方即可）。',
+          '',
+          '## 体检结果',
+        ];
+        for (const w of (Array.isArray(work) ? work : []).slice(0, 12)) {
+          taskLines.push('· [' + String(w?.kind ?? '?') + '] ' + String(w?.title ?? w?.summary ?? ''));
+        }
+        taskLines.push(
+          '',
+          '## 你可以做什么',
+          '· 看代码有没有能优化的地方',
+          '· 跑测试看有没有挂的',
+          '· 修 bug、加功能、清垃圾',
+          '· 也可以什么都不做，就说「今天没什么想改的」',
+          '',
+          '改之前先看 Bot/自我/我的造物手册.md 的七步流程。改完自己读回来确认，坏了要回滚。',
+        );
+        const d = await runDetached(env, {
+          task: taskLines.join('\n'),
+          label: '自主造物',
+          timeoutMs: 15 * 60 * 1000,
+        });
+        if (d.ok) {
+          diag('detached-ok', {
+            sessionId: String(d.sessionId ?? '').slice(0, 20),
+            ms: d.ms,
+            chars: String(d.text ?? '').length,
+            workCount: (Array.isArray(work) ? work : []).length,
+          });
+          return { ok: true, mode: 'detached', sessionId: d.sessionId, text: d.text, ms: d.ms };
+        }
+        diag('detached-skip', { reason: d.reason, ms: d.ms });
+        // 落回下面的 wakeTo
+      } else {
+        diag('detached-unavailable', { reason: can.reason });
+      }
+    } catch (e) {
+      diag('detached-error', { err: String(e?.message ?? e).slice(0, 100) });
+    }
+
     const wakeTo = caps.wakeTo ?? env?.wakeTo;
     if (typeof wakeTo !== 'function') {
       // ★ 2026-11-30：诊断增强 —— 原来只记 `no-wakeTo`，看不到**为什么**没有（
