@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { formatCardText } from '../lib/pure/card-format.mjs';
 import { navButtons, handleNavClick } from '../lib/pure/card-nav.mjs';
 import { DATA_ROOT, EXT_ROOT } from '../lib/pack-paths.mjs';
+import { writeCard } from '../lib/pure/card-write.mjs';
 
 // ★ 2026-11-26 性能修复：移除缓存破坏 import。
 //   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
@@ -36,15 +37,13 @@ async function lib(ctx) {
   return cachedImport(pathToFileURL(join(EXT_ROOT, 'lib', 'io', 'random-image.mjs')).href);
 }
 function setCard(ctx, text) {
-  const c = ctx.card();
-  c.contentText = text;
   // ★ 2026-11-09：底部追加功能按钮（**不含自己**的「🖼 来张图」）
   //   主按钮从「🎲 再来一张」改成「🔁 换一张」：原来 🎲 与底部「🎲 骰子」功能按钮撞 emoji。
-  c.buttons = [
+  // ★ 2026-12-08：写盘动作交给统一层 lib/pure/card-write.mjs。
+  return writeCard(ctx, text, [
     { id: 'again', label: '🔁 换一张', visitedLabel: '🔁 换一张', style: 1, botAction: { type: 'reply_text', text: '' } },
     ...navButtons('image'),
-  ];
-  return c;
+  ]);
 }
 async function uploadImage(ctx, localPath) {
   try {

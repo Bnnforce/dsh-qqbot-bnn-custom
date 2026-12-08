@@ -12,6 +12,7 @@ import { withClickerMention } from '../lib/pure/card-format.mjs';
 import { navButtons, handleNavClick } from '../lib/pure/card-nav.mjs';
 import { DATA_ROOT, EXT_ROOT, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { POINTS_ROOT } from '../lib/dirs.mjs';
+import { writeCard } from '../lib/pure/card-write.mjs';
 
 // ★ 2026-11-26 性能修复：移除缓存破坏 import。
 //   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
@@ -55,11 +56,9 @@ async function loadCfg(ctx, C) {
   }
 }
 
-function setCard(ctx, text, buttons) {
-  const c = ctx.card();
-  c.contentText = text;
-  c.buttons = buttons;
-  return c;
+/** ★ 2026-12-08：委托给统一写盘层 lib/pure/card-write.mjs（原来是各模块自己实现）。 */
+function setCard(ctx, text, buttons = []) {
+  return writeCard(ctx, text, buttons, { buttonsPerRow: 3 });
 }
 
 /** 掷一次并刷新卡片。 */

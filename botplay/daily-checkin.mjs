@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { DATA_ROOT, EXT_ROOT, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { POINTS_ROOT } from '../lib/dirs.mjs';
 import { title, note, compose, row } from '../lib/pure/card-theme.mjs';
+import { writeCard } from '../lib/pure/card-write.mjs';
 
 // ★ 2026-11-26 性能修复：移除缓存破坏 import。
 //   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
@@ -46,11 +47,9 @@ const FALLBACK_BUTTONS = [
   { id: 'retry', label: '🔄 重试', style: 1, botAction: { type: 'reply_text', text: '' } },
 ];
 
+/** ★ 2026-12-08：委托给统一写盘层 lib/pure/card-write.mjs（原来是各模块自己实现）。 */
 function setCard(ctx, text, buttons = []) {
-  const c = ctx.card();
-  c.contentText = text;
-  c.buttons = buttons;
-  return c;
+  return writeCard(ctx, text, buttons, { buttonsPerRow: 3 });
 }
 
 function btn(id, label, style = 1) {
@@ -108,12 +107,26 @@ export default {
       //
       //   改为：已签到就给一个**有实际用途**的按钮（看排行榜），
       //   既满足「必须有按钮」，也不给一个点了没用的假按钮。
+      // ★★ 2026-12-08（主人要求）：签到卡要能**指向别的积分玩法**。
+      //
+      //   原来只有两个按钮（"签到" 或 "看排行榜"），签到完就止步于本卡 ——
+      //   用户不知道还有抽签/猜拳/骰子/结缘可以拿分。
+      //
+      //   现在：主操作 + 一排积分玩法互跳。用与 card-nav 同款的按钮契约
+      //   （style:1、botAction.reply_text），保证点击分发走同一条路径。
+      const POINTS_NAV = [
+        { id: 'go:fortune', label: '🎴 抽签', style: 1, botAction: { type: 'reply_text', text: '' } },
+        { id: 'go:rps', label: '✊ 猜拳', style: 1, botAction: { type: 'reply_text', text: '' } },
+        { id: 'go:dice', label: '🎲 骰子', style: 1, botAction: { type: 'reply_text', text: '' } },
+        { id: 'go:pairing', label: '💞 结缘', style: 1, botAction: { type: 'reply_text', text: '' } },
+        { id: 'go:board', label: '📊 排行榜', style: 1, botAction: { type: 'reply_text', text: '' } },
+      ];
       setCard(
         ctx,
         renderText(status, pts.cfg),
         status.signedToday
-          ? [btn('board', '📊 看排行榜')]
-          : [btn('checkin', '✅ 签到')],
+          ? [...POINTS_NAV]
+          : [btn('checkin', '✅ 签到'), ...POINTS_NAV],
       );
     } catch (e) {
       setCard(ctx, `## 📅 每日签到\n\n暂时用不了：${e instanceof Error ? e.message : String(e)}`, FALLBACK_BUTTONS);
@@ -131,6 +144,31 @@ export default {
         if (nav !== undefined) return nav;
       } catch (err) {
         return '排行榜打不开：' + (err instanceof Error ? err.message : String(err));
+      }
+      return '';
+    }
+
+    // ★★ 2026-12-08（主人要求）：签到卡上的「积分玩法」互跳按钮。
+    //
+    //   统一走 card-nav 的 runNav —— 与其它卡片同一套点击分发，
+    //   不在本模块里重复实现「怎么打开另一张卡」。
+    if (btnId.startsWith('go:')) {
+      const GO = {
+        fortune: { label: '🎴 抽签', eventId: 'fortune' },
+        rps: { label: '✊ 猜拳', eventId: 'rps' },
+        dice: { label: '🎲 骰子', eventId: 'dice' },
+        pairing: { label: '💞 结缘', eventId: 'pairing' },
+        board: { label: '📊 排行榜', eventId: 'points-board' },
+      };
+      const key = btnId.slice(3);
+      const item = GO[key];
+      if (!item) return '';
+      try {
+        const { runNav } = await import('../lib/pure/card-nav.mjs');
+        const nav = await runNav(ctx, { key, label: item.label, eventId: item.eventId });
+        if (nav !== undefined) return nav;
+      } catch (err) {
+        return item.label + '打不开：' + (err instanceof Error ? err.message : String(err));
       }
       return '';
     }
@@ -153,13 +191,20 @@ export default {
           kind: 'checkin', delta: r.points, balance: r.balance,
           extra: [`🔥 连续 **${r.totalDays}** 天`],
         });
+        // ★ 2026-12-08：签到成功后**不要停在死卡上** —— 给一排积分玩法互跳
         setCard(ctx, [
           '## ✅ 签到成功',
           '',
           block,
           '',
-          status.signedToday ? '明天再来。' : '',
-        ].filter((x) => x !== '').join('\n'), FALLBACK_BUTTONS);
+          '还能去这些地方拿分 👇',
+        ].join('\n'), [
+          { id: 'go:fortune', label: '🎴 抽签', style: 1, botAction: { type: 'reply_text', text: '' } },
+          { id: 'go:rps', label: '✊ 猜拳', style: 1, botAction: { type: 'reply_text', text: '' } },
+          { id: 'go:dice', label: '🎲 骰子', style: 1, botAction: { type: 'reply_text', text: '' } },
+          { id: 'go:pairing', label: '💞 结缘', style: 1, botAction: { type: 'reply_text', text: '' } },
+          { id: 'go:board', label: '📊 排行榜', style: 1, botAction: { type: 'reply_text', text: '' } },
+        ]);
         ctx.card().dirty = true;   // 按钮消失，必须刷新
         // ★ 2026-11-17 移除 appendWake：卡片已写明结果，
         //   再唤醒 AI 会**多发一条消息**（同猜拳/骰子的问题）。

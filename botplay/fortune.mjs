@@ -18,6 +18,7 @@ import { withClickerMention } from '../lib/pure/card-format.mjs';
 import { navButtons, handleNavClick } from '../lib/pure/card-nav.mjs';
 import { DATA_ROOT, EXT_ROOT, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { POINTS_ROOT } from '../lib/dirs.mjs';
+import { writeCard } from '../lib/pure/card-write.mjs';
 
 // ★ 2026-11-26 性能修复：移除缓存破坏 import。
 //   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
@@ -50,11 +51,9 @@ async function core(ctx) {
   return cachedImport(pathToFileURL(join(EXT_ROOT, 'lib', 'pure', 'game-core.mjs')).href);
 }
 
-function setCard(ctx, text, buttons) {
-  const c = ctx.card();
-  c.contentText = text;
-  c.buttons = buttons;
-  return c;
+/** ★ 2026-12-08：委托给统一写盘层 lib/pure/card-write.mjs（原来是各模块自己实现）。 */
+function setCard(ctx, text, buttons = []) {
+  return writeCard(ctx, text, buttons, { buttonsPerRow: 3 });
 }
 
 /** 加载签文库（外部金句库优先；失败自动回退内置，绝不抛）。 */
@@ -77,6 +76,21 @@ async function draw(ctx) {
   const seed = `${dateKey}|${uid || gid || 'anon'}`;
   const drawn = C.drawFortune({ seed, lines: fortuneLines(C, ctx) });
   // ★ 抽签按星级发积分（一天一次，按 dateKey 判重）
+  //
+  // ★★ 2026-12-08 修（主人实测：抽签没有任何积分提示）：
+  //
+  //   这里原来只处理 `r.ok`：
+  //     if (r.ok) { awardLine = ... }
+  //   **没有 else** —— 而当天已领时 `fromFortune` 返回 { ok:false, reason:'ALREADY' }，
+  //   于是 awardLine 保持空串，卡片上看不到任何积分信息。
+  //
+  //   为什么"当天已领"是常态：seed = `${dateKey}|${openid}` ⇒ **同一天同一人永远抽出同一签**
+  //   （这是刻意的防刷设计）。所以同一天抽第二次、第三次，全都是 ALREADY ⇒ 全都静默。
+  //
+  //   现在三种情况都说清楚：
+  //     · 拿到分     → 积分块 + 余额
+  //     · 今天已领过 → 「今日已领，明天再来」
+  //     · 别的失败   → 如实说明
   let awardLine = '';
   try {
     const openid = String(ctx?.user?.openid || '');
@@ -90,6 +104,12 @@ async function draw(ctx) {
           kind: 'fortune', delta: r.points, balance: r.balance,
           extra: r.points === 0 ? ['（凶签，不给分）'] : [],
         });
+      } else if (r?.reason === 'ALREADY') {
+        // 本签今天已经领过分了 —— 说清楚，不要让人以为坏了
+        const st = await pts.status(openid);
+        awardLine = `> 今日抽签分已领过（余额 **${st.balance}**）\n> 同一支签每天只发一次分，明天再来。`;
+      } else {
+        awardLine = '> 这次没能发分，积分服务可能暂时不可用。';
       }
     }
   } catch { /* 积分服务坏 → 不影响抽签 */ }

@@ -29,6 +29,7 @@ import { navButtons, handleNavClick } from '../lib/pure/card-nav.mjs';
 import { title, note, compose, bar } from '../lib/pure/card-theme.mjs';
 import { EXT_ROOT, DATA_ROOT } from '../lib/pack-paths.mjs';
 import { POINTS_ROOT } from '../lib/dirs.mjs';
+import { writeCard } from '../lib/pure/card-write.mjs';
 
 // ── 模块缓存（避免每次 import 新建实例，见 fortune.mjs 的教训）
 const __MOD_CACHE = new Map();
@@ -104,12 +105,9 @@ const DRAWN_BUTTONS = [
   { id: 'again', label: '🔄 再抽一次', style: 1, botAction: { type: 'reply_text', text: '' } },
 ];
 
-function setCard(ctx, text, buttons) {
-  const c = ctx.card();
-  c.contentText = text;
-  c.buttons = buttons;
-  c.buttonsPerRow = 2;
-  return c;
+/** ★ 2026-12-08：委托给统一写盘层 lib/pure/card-write.mjs（原来是各模块自己实现）。 */
+function setCard(ctx, text, buttons = []) {
+  return writeCard(ctx, text, buttons, { buttonsPerRow: 2 });
 }
 
 /**
@@ -224,38 +222,47 @@ async function drawOnce(ctx) {
       const pts = await makePoints();
       const dk = S.dateKey(now);
       const r = await pts.pairing(uid, rec.points, dk, score, tier.id, nameOf(ctx), now);
-      if (r?.ok) {
+      // ★★ 2026-12-08：用 awarded 判断**真的发没发**，不再看 ok。
+      //   ok=true 只代表"这次结缘成功了"，不代表发到分（第 4 次起 ok 仍为 true 但 points=0）。
+      if (r?.ok && r.awarded) {
         const FM = await formatMod();
         awardLine = FM.appendPointsBlock({
-          kind: 'pairing', delta: r.points ?? rec.points, balance: r.balance,
+          kind: 'pairing', delta: r.points, balance: r.balance,
           extra: [`（${tier.label}）`],
         });
-      } else if (r?.reason === 'ALREADY') {
-        // 兼容旧代码路径（现在正常不会走到，留个兜底）
-        awardLine = '> 今天的分已经发过了';
       }
+      // 没发到分 → 不在这里拼文案，交给下面统一解释（避免两处说法打架）
     }
   } catch { /* 积分坏 → 不影响结缘 */ }
 
   // ★ 明确告知今日积分余额（这是主人要的提示）
+  //
+  // ★★ 2026-12-08 修（主人实测：点「再来一次」仍提示"还能拿 3 次"）：
+  //
+  //   原来这里读的是 **结缘自己的 store**（lib/pairing/store.mjs）：
+  //     const stNow = S2.readState(gid);
+  //     const p = stNow?.players?.[uid]?.pairing;   // ← 恒 undefined
+  //   而那个 store 的结构是 { version, gid, days, history } —— **根本没有 players**。
+  //   ⇒ used 恒 0、left 恒 3 ⇒ 永远提示"还能拿 3 次"，跟真实次数完全脱节。
+  //
+  //   真实次数在**积分账本**里（人格/积分/<openid>.json 的 pairing.awardedToday）。
+  //   现在统一走 pts.status() —— 那是「今日玩法状态」的唯一入口（lib/points/earn.mjs
+  //   的 todayStatus，2026-12-08 重写后已覆盖结缘）。
   try {
     const pts = await makePoints();
     const st = await pts.status(uid);
-    void st; // 只用于触发内部统计，不直接读字段
-    const S2 = await storeMod();
-    const stNow = S2.readState(gid);
-    const p = stNow?.players?.[uid]?.pairing;
-    const used = Math.max(0, Number(p?.awardedToday) || 0);
-    const left = Math.max(0, 3 - used);
+    const left = Math.max(0, Number(st?.pairingLeft) || 0);
+    const max = Math.max(0, Number(st?.pairingMax) || 3);
+
     if (!awardLine) {
       // 没拿到分 → 说清楚为什么
-      awardLine = used >= 3
-        ? '> 今天的结缘积分已经拿满 3 次了，再抽就只有缘分、没有分。'
+      awardLine = left <= 0
+        ? `> 今天的结缘积分已经拿满 ${max} 次了，再抽就只有缘分、没有分。`
         : '> 这次没拿到积分，稍后再试。';
     } else if (left > 0) {
       awardLine += `\n> 今天还能拿 ${left} 次结缘积分`;
     } else {
-      awardLine += '\n> 今天的结缘积分已满 3 次，接下来只给缘分不给分';
+      awardLine += `\n> 今天的结缘积分已满 ${max} 次，接下来只给缘分不给分`;
     }
   } catch { /* 提示失败不影响主流程 */ }
 

@@ -17,6 +17,172 @@
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-08
+
+> 主人实测提了 4 个问题，全部修完 + 一套卡片规范。
+
+---
+
+## 一、结缘：永远提示「还能拿 3 次」（真 bug）
+
+**症状**：命令触发积分上限后，点「再来一次」仍提示「还能拿 3 次」，但总积分不涨。
+
+**根因**：`botplay/pairing.mjs` 读的是**结缘自己的 store**：
+
+```js
+const stNow = S2.readState(gid);
+const p = stNow?.players?.[uid]?.pairing;   // ← 恒 undefined
+```
+
+而那个 store 的结构是 `{ version, gid, days, history }` —— **根本没有 `players`**。
+⇒ `used` 恒 0、`left` 恒 3 ⇒ 提示与真实次数完全脱节。
+
+真实次数在**积分账本**（`人格/积分/<openid>.json` 的 `pairing.awardedToday`）。
+
+**修复**：改走 `pts.status()` —— 新建的**今日玩法状态唯一入口**。
+
+---
+
+## 二、抽签：没有任何积分提示
+
+**症状**：抽签后卡片上没有积分信息。
+
+**根因**：只处理了 `r.ok`，**没有 else**：
+
+```js
+if (r.ok) { awardLine = ... }   // ALREADY 时不进这里，awardLine 保持空串
+```
+
+而抽签的 seed = `${dateKey}|${openid}` ⇒ **同一天同一人永远同签**（刻意防刷）
+⇒ 同一天第 2、3 次全是 `ALREADY` ⇒ 全部静默。
+
+**修复**：三种情况都说清楚 —— 拿到分 / 今天已领过 / 服务异常。
+
+---
+
+## 三、结缘返回口径失真（排查中发现的第二个 bug）
+
+原来 `fromPairing` **无条件**返回 `{ ok:true, points }`，即使 `canAward=false`
+也报 `points=10` ⇒ 调用方以为"发了 10 分"，实际余额没动。
+
+**修复**：返回真实结果：
+
+```js
+{ ok: true, awarded: false, points: 0, reason: 'DAILY_CAP', balance, pairingLeft }
+```
+
+⚠️ 修复时踩到一个坑（写进注释了）：
+`store.update()` 会把 mutator 的返回值**原样写进档案**，
+所以 mutator **必须返回 data 本身**，结果信息要用闭包外变量带出去。
+第一版直接返回包装对象，把用户档案写成了 `{data: {...}}`（已修正并清理测试数据）。
+
+---
+
+## 四、新增：今日玩法状态唯一入口 `todayStatus()`
+
+**原来**：`lib/points/earn.mjs` 的 `todayStatus` 只覆盖签到/抽签/猜拳/骰子，
+**结缘完全没进来** —— 所以 pairing.mjs 只能自己猜，猜错了。
+
+**现在**：把所有会每日重置的玩法统一聚在一处：
+
+| 玩法 | 落库字段 | 每日上限 |
+|---|---|---|
+| 签到 | `checkin.lastDate` | 1 次 |
+| 抽签 | `fortune.lastDateKey` | 1 次 |
+| 结缘 | `pairing.lastDateKey` + `awardedToday` | 3 次 |
+| 猜拳 | `dailyPlay.byGame.rps` | perGameDailyCap |
+| 骰子 | `dailyPlay.byGame.dice` | perGameDailyCap |
+
+同时把结缘上限从**魔法数字**挪进配置：`pairingDailyAwardMax: 3`。
+
+---
+
+## 五、关于「每日 0 点重置」（主人问的）
+
+**结论：积分系统没有重置定时任务，也不需要。**
+
+全部是**惰性判定**：每次读写时把「档案里的 dateKey」与「当前时区的 dateKey」比一次，
+不等就当新的一天算。
+
+**好处**：
+- 不用在零点跑东西，省一次唤醒
+- 重启/休眠/错过零点都不会漏重置
+- 测试可以直接拨 `nowMs` 验证（已实测跨天）
+
+**已实测**（`__test_crossday__`）：
+
+```
+今日 23:59：用完 3 次 → pairingLeft=0
+次日 00:01：pairingLeft=3 自动恢复
+            剩余 rps/dice 恢复 5/5
+            checkin/fortune 均变 false
+            次日第 1 次结缘正常发分
+```
+
+这套机制的说明已写进 `lib/points/config.mjs` 的 `timezone` 字段注释里。
+
+---
+
+## 六、签到卡：补上指向其它积分玩法的按钮
+
+原来签到完就止步于本卡，用户不知道还有抽签/猜拳/骰子/结缘能拿分。
+
+现在：主操作 + 一排 `go:*` 互跳按钮（抽签/猜拳/骰子/结缘/排行榜），
+统一走 `card-nav` 的 `runNav`，与其它卡片同一套点击分发。
+
+---
+
+## 七、玩法总览卡：强化分类
+
+文本层面本来就有分类，问题是**信息量不够** —— 分不清「哪些能拿分」。
+
+现在：
+
+```
+**积分** ── 能赚积分
+📅 签到　每天 1 次，+5 分　＋
+🎴 抽签　每天 1 次，按星级 +0~5 分　＋
+💞 结缘　每天前 3 次给分，最多 +20　＋
+📊 排行榜　看本群谁分最多
+
+**工具** ── 不涉及积分
+🗓 日历　公历、农历、节气
+```
+
+能拿分的行尾带「＋」，一眼能扫出来。
+
+---
+
+## 八、新增：卡片规范（轻度）+ 统一写盘层
+
+**问题**：11 个 botplay 模块**每个都自己写了一份 `setCard`**，签名和行为都不同：
+
+- `wake-lottery` / `pairing` 自己设 `buttonsPerRow = 2`，别的卡是默认
+- `random-image` 根本没有 buttons 参数
+- 有的默认 `buttons = []`（**空数组 QQ 会拒发**），有的默认一组兜底按钮
+
+**修复**：新增 `lib/pure/card-write.mjs`：
+
+```js
+import { writeCard } from '../lib/pure/card-write.mjs';
+writeCard(ctx, '正文', buttons, { buttonsPerRow: 2 });
+```
+
+统一四件事：
+- contentText 赋值（数组自动拼行、过滤空行）
+- buttons 赋值 + **空按钮自动兜底**
+- buttonsPerRow 钳制在 1–5
+- 返回 `ctx.card()` 便于链式 `.dirty = true`
+
+11 个模块全部改为委托，只保留各自需要的 `buttonsPerRow`。
+
+配套文档：`docs/卡片规范.md`（126 行）——
+按钮契约、id 命名前缀、emoji 不撞车、结构模板、改动自查清单。
+
+**规范故意不管**：文案风格、数据排版细节、配色。要升级到中度规范（强制工厂 + linter）时再说。
+
+---
+
 ## [2.13.0] - 2026-12-08
 
 ### 新增 — 主动逛的**群白名单**（`onlyGroups`）
@@ -1036,66 +1202,3 @@ svcOf(kernel, 'llm')    → ✅ 拿到桥接的 llm
 - **放弃「命令里自己调 LLM」的旧方案**：实测 `kernel.get('llm')` 在命令 handler 里
   探测路由不稳定（`NO_ROUTE` / `NARRATE_HARD_TIMEOUT 23000ms`），改为官方 `wake` 机制
   —— 扩展只算事实简报，人格/上下文/注入全部交给宿主
-
-### 测试
-- `mock-memoir-clean`（42）/ `-stats`（45）/ `-narrate`（28）/ `-integration`（28）/ `-command`：全部通过
-
-
-### Changed — 回忆录改用官方 wake 机制（架构修正，2026-11-21）
-
-**这是一次方向性纠错。** 前 6 轮修复（`listProviders` 返回形态 / cordis getter /
-`listModels` 联网挂死 / chunk 协议 / AbortSignal / 总超时）都是在**错的方向上打补丁**——
-真机症状始终是「发了 `/回忆录` 没反应，或拿到机械模板文案」。
-
-**根因：不该自己调 LLM。**
-
-官方早已提供 `wake` 机制（`middleware-setup.js:659`）：
-
-```js
-// 命令 handler 返回
-{ wake: { content, senderName } }
-// → 宿主当合成消息注入会话
-// → AI 带完整人格 + 历史 + 八维情绪自己生成回复
-// → 宿主发到 QQ
-```
-
-⇒ **LLM 调用、人格、上下文预算全是宿主的事**。我们已有的 `commands/唤醒.mjs`
-就是这么写的（先用 `appendWake`，兜底返回 `wake` 字段）。
-
-**新架构**：
-
-| 层 | 职责 |
-|---|---|
-| `commands/回忆录.mjs` | 读历史 → 清洗 → 统计 → 生成**素材简报** → `appendWake` 交给 AI |
-| `lib/memoir/stats.mjs` | 纯函数统计（本地算事实，AI 只负责润色，不会瞎编）|
-| `lib/memoir/narrate.mjs` | **LLM 部分已删除**（300 行 → 120 行，只留模板供测试）|
-
-**收益**：
-1. 零 LLM 代码 ⇒ 不会挂死、不会降级、不需要 route 探测
-2. 天然带完整人格 + 群上下文 + 八维情绪底色
-3. 素材里的数字是本地算的事实，杜绝 AI 编造
-
-**同时修的**：
-- 清洗新增「卡片/小程序消息」规则（实测 `[卡片消息] 小程序 摘要: [QQ小程序]...` 会污染关键词）
-- `mock-calendar-and-fortune.mjs` 加 wake 豁免（走 wake 的命令不算「必须走 markdown 通道」）
-
-**测试**：新增 `mock-memoir-command.mjs`（28 条），回忆录总计 167 条。
-旧 LLM 方案完整归档到 `维护/99-归档/R5.5-旧LLM方案-*/`。
-
----
-
-### Fixed — 路由探测挂死（诊断日志定位的真凶，2026-11-21）
-
-诊断日志的**决定性证据**：
-
-```
-13:47:25 HAS_LLM 准备流式调用
-（之后什么都没有 —— 没有 STREAM_CALLED）
-```
-
-卡在 `HAS_LLM` 与 `STREAM_CALLED` 之间 ⇒ 只可能是 `resolveDefaultRoute()`。
-
-查 `dsh-llm/lib/index.js:2206`：
-
-```js
-async listModels(provider) {

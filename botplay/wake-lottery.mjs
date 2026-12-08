@@ -19,6 +19,7 @@
 import { join } from 'node:path';
 import { EXT_ROOT } from '../lib/pack-paths.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../lib/wake-lottery/store.mjs';
+import { writeCard } from '../lib/pure/card-write.mjs';
 
 // ★ 2026-11-26 性能修复：移除缓存破坏 import。
 //   原来写 import(LIB + "?t=" + Date.now()) —— 每次调用都新建模块实例，
@@ -44,12 +45,9 @@ const BUTTONS = [
 ];
 
 /** 设置卡片正文 + 按钮。 */
+/** ★ 2026-12-08：委托给统一写盘层（原来自己设 buttonsPerRow=2，与别的卡不一致）。 */
 function setCard(ctx, text, buttons = BUTTONS) {
-  const c = ctx.card();
-  c.contentText = text;
-  c.buttons = buttons;
-  c.buttonsPerRow = 2;
-  return c;
+  return writeCard(ctx, text, buttons, { buttonsPerRow: 2 });
 }
 
 /** 取群号。 */
