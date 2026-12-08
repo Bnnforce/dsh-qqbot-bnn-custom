@@ -17,6 +17,92 @@
 
 ## [Unreleased]
 
+## [2.12.2] - 2026-12-08
+
+### 修复 — B 站自动唤醒一直在新建会话（幽灵群）
+
+**症状**（主人截图）：侧栏不断冒出「B站找单机游戏推荐并分享」这类**新会话**，
+而不是在该群的既有会话里继续。
+
+**实测证据**（`wake-log.jsonl`）：
+
+```json
+{"tag":"roam","peerId":"CDBCAE49A0BE1149618217F028564634",
+ "stage":"retry-after-create","created":"26ad50e8-7491-1277-985e-a798418c0be7"}
+```
+
+而 `.qqbot/groups.json` 里**只有两个群**：
+
+```
+688E3805510AD91D9276932A301A9747  (Bnn的猫群喵)
+D227D378030BB321215B8526BE90F513  (TEST)
+```
+
+用 `sha256("qqbot:1905796406:group:<gid>")` 前 8-4-4-4-12 验证：
+
+| 群 | 派生会话 id | 结论 |
+|---|---|---|
+| 688E...（猫群喵） | `ba069130-...` | ✅ 磁盘上有 |
+| D227...（TEST） | `962b8da7-...` | ✅ 磁盘上有 |
+| CDBCAE49... | `26ad50e8-...` | ❌ **幽灵群，本不该存在** |
+| 1847C39C... | — | ❌ 幽灵群 |
+
+**根因链**（三层）
+
+1. `roam-scheduler.mjs` 的 `listGroups()` 从 **`dsh-anti-ai-persona` 的心跳目录**取群列表
+   `~/.dsh/data/dsh-anti-ai-persona/state/heartbeat/*.json`
+2. 那个目录里有 **4 个**群，其中 2 个是换账号/退群后留下的**残影**（心跳没人清）
+3. 唤醒幽灵群 → `wakeTo` 必然失败（注册表里查不到归属）→
+   走 `ensureSession()` 兜底 → `getOrCreateByPeerWeb()` **无条件建会话**
+4. 会话 id 由 `sessionKey` 确定性派生 ⇒ **每个幽灵群 = 侧栏一个崭新空会话**
+
+**修复（两层防护）**
+
+**① `lib/peer-id.mjs` — 建会话前必须校验群真实存在**
+
+新增 `isRegisteredGroup(pid)`：查 `{.qqbot}/groups.json` 有没有这个 key。
+
+```js
+if (String(sc) === 'group' && !isRegisteredGroup(pid)) {
+  return { ok: false, error: 'peer-not-registered' };
+}
+```
+
+- **fail-open**：注册表推不出位置 / 文件还不存在 / 任何异常 → **放行**
+  （宁可让它建，也不能因为文件暂时读不到就完全不建会话）
+- `c2c` 私聊不查 —— 私聊 peer 本来就不在群表里
+
+**② `hooks/roam-scheduler.mjs` — 挑群时先过滤幽灵群**
+
+心跳目录是别的插件的数据，**不清它**；但挑群必须以 qqbot 注册表为准：
+
+```js
+const real = picked.filter((g) => isRegisteredGroup(g));
+return real.length ? real : picked;   // 夹逼 + fail-open
+```
+
+顺带加日志去重（同样的幽灵群只报一次，不刷屏）。
+
+**验证**
+
+幽灵识别 4/4 正确：
+
+```
+✅ Bnn的猫群喵      注册=true（期望 true）
+✅ TEST            注册=true（期望 true）
+✅ 幽灵群1          注册=false（期望 false）
+✅ 幽灵群2          注册=false（期望 false）
+```
+
+回归：284 个 `.mjs` 语法全过，smoke **53/53**。
+
+**遗留**
+
+磁盘上已有的那个空会话 `26ad50e8-...` 不会自动消失 ——
+它已经是历史数据。可在 DSH 侧栏直接删除，删掉后不会再生成。
+
+---
+
 ## [2.12.1] - 2026-12-07
 
 ### 修复 — 三个自主任务永远拿不到 LLM（每次都 no-route）
@@ -990,46 +1076,3 @@ adapterStream(options) {
 
 ```js
 // 原实现（错）
-const k = ctx?.caps?.kernel ?? ctx?.caps ?? ctx?.kernel ?? ctx?.ctx ?? ctx;
-try { return k?.get?.(name); } catch { return undefined; }
-```
-
-两个致命点：
-
-**① cordis Context 上的 `caps` / `ctx` 是 getter，未 inject 时「读取即抛」**
-
-同一个坑早在 `commands/会话列表.mjs:335` 就记过：
-> 踩过的坑（2026-10-14 实测报错 `cannot get property ctx without inject`）
-
-原实现把 `ctx?.caps` 放进 **`??` 表达式**里顺手取——那一步就抛，
-而外层 try **只包住了后面的 `k?.get`，包不住前面的属性读取** ⇒ 直接抛到调用方。
-
-**② 即使不抛，优先取 `ctx.caps`（能力包对象）再 `.get(name)` 也不对** —— 能力包上没有 get。
-
-**修复**：照抄 `会话列表.mjs:340-357` 已验证的写法 ——
-逐个候选**单独 try**，先试 `kernel.get(name)`，再试 root/ctx/caps 三个句柄。
-
-**验证**：用真实 cordis 形态造桩（`caps` getter 抛错）→ `mode: llm`。
-补 3 条回归断言（`mock-memoir-narrate.mjs` T6c）。
-
-**影响面**：小店文案润色、回忆录叙事 —— 两条链路同时恢复。
-
----
-
-### Fixed — LLM 服务解析一直失败（2026-11-21）
-
-**影响面**：回忆录的 LLM 叙事、小店的文案润色 —— **两条链路都在静默降级**。
-
-**根因**：`lib/shop/adapters/llm-host.mjs` 的 `resolveDefaultRoute()` 把返回值当数组取，
-但实测宿主 `@deepseek-ai/dsh-llm/lib/index.js:2028` 的实现是：
-
-```js
-listProviders() {
-  return [...this.adapters.values()].map(({ provider }) => ({ ...provider }));
-}
-```
-
-—— 返回**裸数组**，而代码里写的是 `providers?.[0]` 去取 `{ok, providers:[...]}` 形态。
-两者不匹配时 `resolveDefaultRoute` 静默返回 `undefined` ⇒ 上层一律降级、不报错。
-
-**现象**：群里 `/回忆录` 输出的是机械模板味（「这 7 天群里一共说了 640 句话…」），

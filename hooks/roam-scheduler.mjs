@@ -33,7 +33,7 @@ function diagRoam(line) {
 }
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { EXT_DATA } from '../lib/pack-paths.mjs';
-import { barePeerId, wakeSafely } from '../lib/peer-id.mjs';
+import { barePeerId, wakeSafely, isRegisteredGroup } from '../lib/peer-id.mjs';
 
 export const name = 'roam-scheduler';
 
@@ -173,7 +173,37 @@ function listGroups(opts = {}) {
       }
     }
     // 兜底：全被判僵尸时不能一个都不逛（可能是刚重启/心跳没写全）
-    return alive.length ? alive : all;
+    const picked = alive.length ? alive : all;
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // ★★ 2026-12-08 核心修复：**再按 qqbot 注册表过滤一遍幽灵群**。
+    //
+    //   症状（主人截图）：侧栏不断冒出「B站找单机游戏推荐并分享」这类新会话。
+    //
+    //   实测：心跳目录有 4 个群，而 .qqbot/groups.json 只有 2 个：
+    //     心跳里有、注册表没有 → CDBCAE49A0BE... / 1847C39CFD4A...
+    //   这两个是**早就不存在的群**（换账号/退群后心跳没人清）。
+    //
+    //   唤醒它们时 wakeTo 一定失败（注册表里找不到归属），于是走
+    //   ensureSession → 用 sessionKey 确定性派生出一个**全新会话 id**
+    //   ⇒ 侧栏每出现一个幽灵群，就多一个空会话。
+    //
+    //   心跳目录是 dsh-anti-ai-persona 的数据，我们不清它（那是别人的数据）；
+    //   但挑群时必须以 qqbot 注册表为准 —— 只有真在的群才值得唤醒。
+    // ═══════════════════════════════════════════════════════════════════════
+    const real = picked.filter((g) => isRegisteredGroup(g));
+    if (real.length !== picked.length) {
+      const sig = 'ghost:' + (picked.length - real.length);
+      if (lastGhostSig !== sig) {
+        const ghosts = picked.filter((g) => !isRegisteredGroup(g));
+        diagRoam('[挑群] 跳过 ' + ghosts.length + ' 个幽灵群（不在 qqbot 注册表）: '
+          + ghosts.map((g) => g.slice(0, 12)).join(', '));
+        lastGhostSig = sig;
+      }
+    }
+    // 夹逼：有真实群就用真实的；一个都没有时退回原列表（fail-open，
+    // 免得注册表暂时读不到就完全不逛了）
+    return real.length ? real : picked;
   } catch {
     return [];
   }
@@ -181,6 +211,9 @@ function listGroups(opts = {}) {
 
 /** 上次记录的僵尸群签名（用于日志去重）。 */
 let lastZombieSig = '';
+
+/** 上次记录的幽灵群签名（用于日志去重）。 */
+let lastGhostSig = '';
 
 /**
  * 判断一个群还活着吗。
