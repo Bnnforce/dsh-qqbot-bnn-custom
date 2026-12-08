@@ -38,10 +38,10 @@ async function lib(ctx) {
 }
 function setCard(ctx, text) {
   // ★ 2026-11-09：底部追加功能按钮（**不含自己**的「🖼 来张图」）
-  //   主按钮从「🎲 再来一张」改成「🔁 换一张」：原来 🎲 与底部「🎲 骰子」功能按钮撞 emoji。
+  //   主按钮从「🎲 再来一张」改成「🔄 换一张」：原来 🎲 与底部「🎲 骰子」功能按钮撞 emoji。
   // ★ 2026-12-08：写盘动作交给统一层 lib/pure/card-write.mjs。
   return writeCard(ctx, text, [
-    { id: 'again', label: '🔁 换一张', visitedLabel: '🔁 换一张', style: 1, botAction: { type: 'reply_text', text: '' } },
+    { id: 'again', label: '🔄 换一张', visitedLabel: '🔄 换一张', style: 1, botAction: { type: 'reply_text', text: '' } },
     ...navButtons('image'),
   ]);
 }
@@ -79,7 +79,7 @@ async function pickAndShow(ctx, mention = '', greeting = '发你一张。') {
     setCard(ctx, formatCardText({ mention, body: `${greeting}\n\n${up}` }));
     saveLastImage(ctx, pick.path, greeting);
   } else {
-    setCard(ctx, formatCardText({ mention, body: `${greeting}\n\n图片上传失败，点「🔁 换一张」再试一次。` }));
+    setCard(ctx, formatCardText({ mention, body: `${greeting}\n\n图片上传失败，点「🔄 换一张」再试一次。` }));
   }
 }
 export default {

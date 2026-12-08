@@ -75,8 +75,8 @@ export default {
       return await say(ctx, [
         '## ✅ 签到成功',
         '',
-        `🌟 获得积分：**+${r.points}**`,
-        `💎 当前余额：**${r.balance}**`,
+        `🎴 获得积分：**+${r.points}**`,
+        `💰 当前余额：**${r.balance}**`,
         `🔥 累计签到：**${r.totalDays}** 天`,
       ].join('\n'));
     }
@@ -85,7 +85,7 @@ export default {
       return await say(ctx, [
         '## 📅 今天已经签过了',
         '',
-        `💎 当前余额：**${st.balance}**`,
+        `💰 当前余额：**${st.balance}**`,
         `🔥 累计签到：**${st.totalDays}** 天`,
         '',
         '明天再来。',

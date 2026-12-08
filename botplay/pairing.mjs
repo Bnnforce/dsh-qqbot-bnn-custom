@@ -130,7 +130,8 @@ function pairedText(ctx, rec, awardLine) {
       `**${other}**`,
     ]),
     // 档位 + 分数：一行给出「这段缘有多深」
-    `**${rec.tierLabel || '结缘'}**　${bar((Number(rec.score) || 0) / 99)}　${rec.score || 0}`,
+    // ★ 2026-12-08：去掉进度条（QQ 里 █ 渲染成白块，很难看），改成纯文字
+    `**${rec.tierLabel || '结缘'}**　缘分 **${rec.score || 0}**／99`,
     rec.verdict ? `「${rec.verdict}」` : '',
   ];
   if (awardLine) blocks.push(awardLine);
