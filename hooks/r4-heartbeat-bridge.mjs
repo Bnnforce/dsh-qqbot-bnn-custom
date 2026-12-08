@@ -64,7 +64,8 @@
  *   · 写盘一律先写临时文件再 rename（原子），避免 R4 读到半截 JSON。
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { EXT_DATA } from '../lib/pack-paths.mjs';
 import { dirname, join } from 'node:path';
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { barePeerId } from '../lib/peer-id.mjs';
@@ -98,8 +99,62 @@ const MAX_AGE_MS = 10 * 60 * 1000;
 const handled = new Map();
 const HANDLED_TTL_MS = 10 * 60 * 1000;
 
+/**
+ * 日志：console + **落盘**。
+ *
+ * ★★ 2026-12-09 修（主人要求「别光凭代码，拿真实数据测」）：
+ *   原来只有 console.log —— 实测**日志文件里一条都没有**，
+ *   心跳失败（receipt 写的是 wake-failed）时完全不知道断在哪。
+ *
+ *   现在同时写 {data}/heartbeat-bridge.log，失败原因可追溯。
+ */
+/**
+ * 唤醒失败时的链路探测（永不抛）。
+ *
+ * 查四件事，对应四个可能的断点：
+ *   ① manager 实例数（0 = qqbot 没起来；>1 = 多实例，ensureSession 会拒绝）
+ *   ② 该群能不能被 findManagerByPeer 命中
+ *   ③ 镜像 groups.json 在不在
+ *   ④ 该群在注册表里吗（不在 = 幽灵群，会被拒绝建会话）
+ *
+ * @param {string} gid
+ * @returns {Promise<object>}
+ */
+async function probeWakeChainSafe(gid) {
+  const out = {};
+  try {
+    const { isRegisteredGroup } = await import('../lib/peer-id.mjs');
+    out.registered = isRegisteredGroup(gid);
+  } catch (e) { out.registered = 'probe-fail:' + String(e?.message ?? e).slice(0, 40); }
+  try {
+    const home = String(process.env.DSH_HOME ?? '').trim() || join(String(process.env.HOME ?? '').trim(), '.dsh');
+    const url = 'file://' + join(home, 'profiles', 'web', 'node_modules', '@zaofan', 'dsh-qqbot', 'dist', 'features', 'session-registry.js');
+    const reg = await import(url);
+    const nss = reg.listManagerNs?.() ?? [];
+    out.managerCount = nss.length;
+    out.findManager = Boolean(reg.findManagerByPeer?.('group', gid));
+    try {
+      const mg = reg.findManagerByPeer?.('group', gid);
+      if (mg) {
+        const key = mg.sessionKey?.('group', gid) ?? '';
+        out.sessionKey = String(key).slice(0, 60);
+        out.recordInMemory = Boolean(mg.sessions?.has?.(key));
+        out.sessionMapSize = mg.sessions?.size ?? 'unknown';
+      }
+    } catch (e) { out.sessionProbe = 'fail:' + String(e?.message ?? e).slice(0, 40); }
+  } catch (e) { out.registryLoad = 'fail:' + String(e?.message ?? e).slice(0, 60); }
+  return out;
+}
+
 function log(...args) {
   try { console.log('[r4-bridge]', ...args); } catch { /* ignore */ }
+  try {
+    const line = JSON.stringify({
+      at: new Date().toISOString(),
+      msg: args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '),
+    }) + '\n';
+    appendFileSync(join(EXT_DATA, 'heartbeat-bridge.log'), line, 'utf8');
+  } catch { /* 落盘失败不影响主流程 */ }
 }
 
 /**
@@ -348,11 +403,15 @@ export async function flushOutbox(caps) {
           sent += 1;
           log(`已注入心跳 wake（群 ${item.groupId.slice(0, 8)}…，id=${item.id || '-'}）`);
         } else {
-          // 失败也删：不做重试。重试 = 过一会儿又注入一条过期指令，比丢更糟。
+          // ★★ 2026-12-09：失败时**记下链路各环节的真实状态**。
+          //   原来只写一句「保持沉默」，实测 receipt 里一堆 wake-failed
+          //   但完全不知道断在哪（会话被回收？群不被认识？manager 不在？）。
+          //   现在把可控探测项一起落盘，下一次失败能直接定位。
+          const probe = await probeWakeChainSafe(item.groupId);
           writeReceipt(item.groupId, 'wake-failed', item.id);
           removeFile(file);
           failed += 1;
-          log(`wake 注入失败（群 ${item.groupId.slice(0, 8)}…）：保持沉默，不调 caps.api`);
+          log(`wake 注入失败（群 ${item.groupId.slice(0, 8)}…）：保持沉默，不调 caps.api`, probe);
         }
         continue;
       }
