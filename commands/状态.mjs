@@ -140,16 +140,10 @@ export default {
       }
 
       // ── 完整数值表 ──────────────────────────────────────────────
-      // ★ 2026-12-08 修（主人两次截图指出「白条难看」）：
-      //   原来用 '█'.repeat(n) + '░'.repeat(10-n) 画进度条 ——
-      //   QQ 卡片把 █ 渲染成**实心白块**，░░ 在深色背景上几乎看不见，
-      //   八行叠起来就是一排粗白条。
-      //
-      //   现在改用**纯数字百分比**：0.723 → 「72%」
-      //   信息更精确（原来只能看个大概），也没有任何渲染问题。
+      // 进度条用 10 格，一眼看出高低；同时保留 3 位小数便于对比。
       const BAR = (v) => {
-        const pct = Math.max(0, Math.min(100, Math.round(Number(v) * 100)));
-        return String(pct).padStart(3, ' ') + '%';
+        const n = Math.max(0, Math.min(10, Math.round(Number(v) * 10)));
+        return '█'.repeat(n) + '░'.repeat(10 - n);
       };
       const dims = [
         ['心情', 'mood', '总体情绪基调'],

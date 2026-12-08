@@ -58,6 +58,7 @@ import { EXT_DATA, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { appendLogRotating } from '../lib/log-rotate.mjs';
 // ★ 2026-12-07 修：统一服务解析（带 globalThis llm 桥兜底）。
 import { svcOf } from '../lib/pure/svc.mjs';
+import { buildPersonaFull } from '../lib/pure/persona-prompt.mjs';
 
 const name = 'self-think-task';
 const FALLBACK_MS = 24 * 3600_000;
@@ -213,7 +214,17 @@ async function reflectWithLLM(kernel, today) {
     const stream = llm.stream({
       provider: route.provider,
       model: route.model,
-      system: '你是一个诚实的自我反思者。只输出一句中文反思，不解释。',
+      // ★★ 2026-12-08 修（主人口述「自主心跳唤醒说出来的话过于 AI 了」）：
+      //   原来是一句通用助手口吻，完全没有人格 —— 所以她的"反思"听起来像 GPT。
+      //   现在注入完整人格卡（她是爱莉希雅，有自己的说话方式）。
+      system: [
+        buildPersonaFull({ maxChars: 5000 }),
+        '',
+        '---',
+        '',
+        '## 这次的任务',
+        '以上面那个人格的身份，写一句今天的自我反思。**用她自己的话，不要用助手的口吻。**',
+      ].filter(Boolean).join('\n'),
       messages: [{
         id: `self-think-${Date.now()}`,
         role: 'user',

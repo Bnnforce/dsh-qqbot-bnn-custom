@@ -28,6 +28,7 @@ import { applyPlan, validatePlan } from '../lib/io/autonomy-create.mjs';
 //   原来直接 kernel?.get?.('llm') —— hook 的 ctx 属于 qqbot 子 fiber，
 //   拿不到 dsh-llm 那条 fiber 上的服务 ⇒ 恒 undefined ⇒ 每次 no-route。
 import { svcOf } from '../lib/pure/svc.mjs';
+import { buildPersonaValuesOnly } from '../lib/pure/persona-prompt.mjs';
 import {
   loadDirections, readLedger, pickDirection, renderDirectionsBrief, recordRun,
 } from '../lib/io/autonomy-directions.mjs';
@@ -187,7 +188,25 @@ async function askForPlan(kernel, dirs, env) {
 
   try {
     let out = '';
-    const stream = llm.stream({ ...route, messages: [{ role: 'user', content: prompt }] });
+    // ★★ 2026-12-08 修（主人口述「自主造物说出来的话过于 AI 了」）：
+    //
+    //   这里原来是**连 system 都没传** —— llm.stream 只给了 messages。
+    //   模型拿不到任何角色设定，就是一个白板助手在改代码。
+    //
+    //   这条路径和 self-create-task 是**两套独立的自主造物实现**
+    //   （一个走 autonomy-create，一个走 self-create），所以两处都得改。
+    //
+    //   输出必须是 JSON ⇒ 只注入价值观，不注入说话风格。
+    const stream = llm.stream({
+      ...route,
+      system: [
+        buildPersonaValuesOnly(),
+        '',
+        '## 输出要求',
+        '只输出 JSON，不要任何解释。宁可返回空 changes 数组，也不要为了改而改。',
+      ].filter(Boolean).join('\n'),
+      messages: [{ role: 'user', content: prompt }],
+    });
     for await (const chunk of stream) {
       const t = chunk?.text ?? chunk?.delta?.content ?? '';
       if (t) out += t;

@@ -44,6 +44,7 @@ import { barePeerId } from '../lib/peer-id.mjs';
 // ★ 2026-12-07 修：统一服务解析（带 globalThis llm 桥兜底）。
 //   原来 kernel?.get?.('llm') 在 qqbot 子 fiber 上恒 undefined ⇒ 永远 no-route。
 import { svcOf } from '../lib/pure/svc.mjs';
+import { buildPersonaValuesOnly } from '../lib/pure/persona-prompt.mjs';
 
 const name = 'self-create-task';
 const FALLBACK_MS = 24 * 3600_000;
@@ -723,7 +724,20 @@ async function proposeWithLLM(kernel, ctx) {
   const stream = llm.stream({
     provider: route.provider,
     model: route.model,
-    system: '你是一个会自我反省的人。只输出 JSON，不解释。宁可返回空数组，也不要为了改而改。',
+    // ★★ 2026-12-08 修（主人口述「自主造物说出来的话过于 AI 了」）：
+    //
+    //   这里是**自主造物**：她的输出必须是严格 JSON（要拿去执行的文件改动）。
+    //   所以**只注入"她是谁"的价值观**，不注入说话风格 ——
+    //   否则她会把 JSON 写成散文，解析必然失败。
+    //
+    //   让她带着"爱莉希雅"的偏好决定改什么，但格式不受人格影响。
+    system: [
+      buildPersonaValuesOnly(),
+      '',
+      '## 输出要求',
+      '只输出 JSON，不要任何解释、不要 markdown 代码块以外的话。',
+      '宁可返回空 changes 数组，也不要为了改而改。',
+    ].filter(Boolean).join('\n'),
     messages: [{
       id: `self-create-${Date.now()}`,
       role: 'user',
