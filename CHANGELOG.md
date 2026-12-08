@@ -17,6 +17,107 @@
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-08
+
+### 新增 — 主动逛的**群白名单**（`onlyGroups`）
+
+**主人要求**：「能不能指定一下群，还是自动寻找群的」→ 加白名单，两种都支持。
+
+**做法**
+
+配置项 `roam-config.json`：
+
+```json
+{
+  "onlyGroups": ["688E3805510AD91D9276932A301A9747"]
+}
+```
+
+| 值 | 行为 |
+|---|---|
+| **空数组**（默认） | 保持原来的**自动发现**（扫心跳目录 + 多道筛选） |
+| **填了群号** | **只逛这些群**，其余一律跳过 |
+
+环境变量覆盖（最高优先级）：
+
+```bash
+BNN_ROAM_ONLY_GROUPS=A,B,C
+```
+
+群号就是 `.qqbot/groups.json` 里的 key（32 位大写十六进制）。
+
+---
+
+### 设计细节（四条，每条都验过）
+
+**① 白名单优先于一切启发式筛选**
+
+放在 `listGroups()` 最前面。白名单是**显式意图**，应该压过自动判断。
+
+**② 但注册表校验仍然保留**
+
+```js
+const real = allow.filter((g) => isRegisteredGroup(g));
+return real;
+```
+
+填了幽灵群 → 逛 **0 个**，而不是偷偷回落到自动发现。
+（主人显式指定了范围，就不该扩大范围。这条和「全非法值回落自动」不同 —— 一个是配置写错，一个是意图明确。）
+
+**③ 输入归一化**
+
+```
+小写 + 前后空格  →  自动 UPPER + trim
+非法项（群名/空串）→  静默丢弃，不影响其它合法项
+全部非法         →  回落空数组 = 自动发现（绝不"一个都不逛"）
+```
+
+**④ 白名单里的幽灵群会记日志**
+
+```
+[挑群] 白名单里有 1 个群不在 qqbot 注册表，已忽略: CDBCAE49A0BE
+```
+
+---
+
+### 验证
+
+**配置解析 6/6**：
+
+| 情形 | 结果 |
+|---|---|
+| 默认（无配置） | `[]` → 自动发现 ✅ |
+| 配置白名单 | 正确读入 ✅ |
+| 小写 + 空格 | 归一化为大写 ✅ |
+| 含非法项 | 只留合法项 ✅ |
+| 全非法 | 回落自动发现 ✅ |
+| 环境变量 | 覆盖成功 ✅ |
+
+**白名单 × 注册表组合 4/4**：
+
+| 情形 | 逛几个 |
+|---|---|
+| 填 1 个真实群 | 1 ✅ |
+| 填 2 个真实群 | 2 ✅ |
+| 填 1 个幽灵群 | 0 ✅ |
+| 真实 + 幽灵混合 | 1 ✅ |
+
+**回归**：284 个 `.mjs` 语法全过，smoke **53/53**。
+
+---
+
+### 本机已配置
+
+`roam-config.json` 已写入主群：
+
+```json
+"onlyGroups": ["688E3805510AD91D9276932A301A9747"]
+```
+
+（Bnn的猫群喵。另一群 TEST 暂不逛 —— 想加就把它追加进数组。）
+
+---
+
 ## [2.12.2] - 2026-12-08
 
 ### 修复 — B 站自动唤醒一直在新建会话（幽灵群）
@@ -998,81 +1099,3 @@ svcOf(kernel, 'llm')    → ✅ 拿到桥接的 llm
 
 ```js
 async listModels(provider) {
-  const models = await this.registration(provider).adapter.listModels(provider);
-  ...
-}
-```
-
-—— `listModels` 会走 adapter，**可能是网络请求拉模型目录**，在插件进程里挂几十秒甚至不返回。
-
-**而且我们根本不需要探测**：qqbot 的 config 里已经 pin 了模型
-（`im-qqbot-2.json: provider=deepseek-account, model=deepseek-flash`）。
-
-**修法**：路由解析改成三级，**优先零 IO 来源**。
-
-| 优先级 | 来源 | IO |
-|---|---|---|
-| ① | 调用方显式 `opts.provider/model` | 零 |
-| ② | **`ctx.config.provider/model`（qqbot 配置里 pin 的）** | 零 |
-| ③ | 探测 `listProviders/listModels`（带 **3 秒超时**）| 可能联网 |
-
-**验证**：探测接口故意抛错造桩 —— 若代码去探测就会失败。
-结果 `config` 路由生效、探测**完全没被调用**；无来源时 1ms 内降级（不挂死）。
-补 3 条回归断言（`mock-memoir-narrate.mjs` T6e）。
-
----
-
-### Fixed — LLM 流式调用缺 signal + chunk 协议解析错（2026-11-21）
-
-诊断日志显示：
-
-```
-13:35:52 HAS_LLM 准备流式调用
-（之后什么都没有 —— 既没 LLM_OK 也没 LLM_THROW）
-```
-
-⇒ `llm.stream()` **挂死**。查 `@deepseek-ai/dsh-llm/lib/index.js:2522`：
-
-```js
-streamWithRegistration(options) {
-  return this.ctx.waterfall(this, 'llm/stream', options, () => this.adapterStream(options, prepared));
-}
-adapterStream(options) {
-  ...await adapter.prepareCall(options.provider, options.model, options.signal)
-}
-```
-
-**两个 bug**：
-
-**① 没传 `signal`** —— adapter 用 `options.signal` 做中止，
-不传时某些 provider 会一直等 ⇒ 永久挂起（所以日志停在 HAS_LLM）。
-**修**：建 `AbortController`，传 `signal`，并设超时自动 abort。
-
-**② chunk 协议解析错** —— 宿主 chunk 是**带 type 的协议对象**：
-
-| type | 含义 |
-|---|---|
-| `text` | 正文增量（**只收这个**）|
-| `reasoning` | 思维链（**不能混进正文**）|
-| `finish` | 终止，`reason.kind` 可能是 `error`/`aborted` |
-
-原实现把所有 `chunk.text` 都拼进去 ⇒ **思维链会混进回忆录**；
-且没处理 `finish`，出错时也当正常结束。
-**修**：只收 `type==='text'`；`finish` 带 error 时抛错降级。
-
-**验证**：按真实协议造桩 → `reasoning` 被排除、多 chunk 正确拼接、
-`finish(error)` 触发降级、`signal` 确实传到了 stream。
-补 5 条回归断言（`mock-memoir-narrate.mjs` T6d）。
-
-**诊断增强**：`{EXT_DATA}/memoir-diag.log` 落盘记录
-`NO_LLM / HAS_LLM / STREAM_CALLED / LLM_OK / LLM_THROW / LLM_EMPTY_OR_TIMEOUT`，
-绕过 logger 级别过滤（这次排查就是靠它定位到「挂在 stream 调用」的）。
-
----
-
-### Fixed — cordis getter 读取抛错导致 LLM 拿不到（2026-11-21）
-
-**上一条修复后仍降级**，继续挖到更深一层：
-
-```js
-// 原实现（错）

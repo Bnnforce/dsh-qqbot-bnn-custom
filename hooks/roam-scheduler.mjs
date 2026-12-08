@@ -145,6 +145,28 @@ function isCoolingDown(gid, now) {
  */
 function listGroups(opts = {}) {
   try {
+    // ═══════════════════════════════════════════════════════════════════════
+    // ★★ 2026-12-08（主人要求）：**群白名单优先**。
+    //
+    //   配置里 `onlyGroups` 非空时，只逛这些群 —— 不再自动扫描心跳目录。
+    //   空的（默认）= 保持原来的自动发现行为，零影响。
+    //
+    //   为什么优先级放在最前：白名单是**显式意图**，应该压过一切启发式筛选。
+    //   但两条安全检查仍然保留（下面的注册表校验和僵尸过滤都要走）。
+    // ═══════════════════════════════════════════════════════════════════════
+    const allow = Array.isArray(opts.onlyGroups) ? opts.onlyGroups : null;
+    if (allow && allow.length > 0) {
+      const real = allow.filter((g) => isRegisteredGroup(g));
+      if (real.length !== allow.length) {
+        diagRoam('[挑群] 白名单里有 ' + (allow.length - real.length)
+          + ' 个群不在 qqbot 注册表，已忽略: '
+          + allow.filter((g) => !isRegisteredGroup(g)).map((g) => g.slice(0, 12)).join(', '));
+      }
+      // 白名单全是不存在的群 → 宁可不逛，也不回落自动发现
+      // （主人显式指定了，就尊重意图，不偷偷扩大范围）
+      return real;
+    }
+
     const override = String(process.env.PERSONA_DATA_ROOT ?? '').trim();
     const home = process.env.DSH_HOME
       || join(process.env.HOME || '/data/data/com.dsharnessmobile.shell/files/home', '.dsh');
@@ -267,7 +289,8 @@ async function tick(env) {
   }
 
   // 打乱顺序，避免永远只宠幸第一个群
-  const groups = listGroups();
+  // ★ 2026-12-08：把白名单传进去（cfg.onlyGroups 空数组 = 自动发现）
+  const groups = listGroups({ onlyGroups: cfg?.onlyGroups });
   for (let i = groups.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [groups[i], groups[j]] = [groups[j], groups[i]];
