@@ -114,6 +114,13 @@ export default {
       //
       //   现在：主操作 + 一排积分玩法互跳。用与 card-nav 同款的按钮契约
       //   （style:1、botAction.reply_text），保证点击分发走同一条路径。
+      //
+      // ★ 同一天再改（主人要求「签到命令直接就是签到，不要加一个按钮点了」）：
+      //   `/签到` 命令已经改成**直接结算**，不再走"发卡等用户点"这条路。
+      //   本卡片现在的定位是：
+      //     · 从别的卡片点「📅 签到」跳过来时的**状态查看页**
+      //     · 点「✅ 签到」按钮仍然能签到（保留，不影响）
+      //   两条路径共用同一套积分逻辑，状态不会打架。
       const POINTS_NAV = [
         { id: 'go:fortune', label: '🎴 抽签', style: 1, botAction: { type: 'reply_text', text: '' } },
         { id: 'go:rps', label: '✊ 猜拳', style: 1, botAction: { type: 'reply_text', text: '' } },

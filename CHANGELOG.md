@@ -17,6 +17,57 @@
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-12-08
+
+### 改进 — `/签到` 打命令即完成，不再需要点按钮
+
+**主人口述**：「签到命令能不能直接就是签到啊，不要加一个按钮点了」
+
+**旧行为**（两步）：
+
+```
+/签到  →  发一张「每日签到」卡片（带一个「✅ 签到」按钮）
+       →  用户再点按钮
+       →  才真的签到
+```
+
+对新用户来说是**两步**，而且第二步要等卡片先渲染出来。
+
+**新行为**（一步）：
+
+```
+/签到  →  直接结算  →  返回「签到成功」卡片（带积分玩法互跳按钮）
+```
+
+**为什么仍然是卡片而不是纯文本**：
+结算结果还要能一键跳到抽签/猜拳/骰子/结缘 —— 纯文本没有按钮。
+所以是「**一张卡，一次到位**」：既结算了，又给了下一步入口。
+
+**两条路径的分工**（改完后的完整图景）：
+
+| 入口 | 行为 |
+|---|---|
+| `/签到` 命令 | **直接结算**，返回结果卡 |
+| 从别的卡片点「📅 签到」 | 打开状态页（可查看今日是否已签） |
+| 状态页里点「✅ 签到」按钮 | 仍然能签到（保留，不影响） |
+
+三条路径共用同一套积分逻辑（`lib/points`），状态不会打架。
+
+### 实现细节
+
+- `commands/签到.mjs` 重写：不再调 `fireCard`，改直接 `pts.checkin()`
+- 成功时优先用 `writeCard` 发卡片（带 `go:*` 按钮），卡片不可用则回落 markdown 文本
+- 「今天已签过」也保留下一步按钮 —— 不要只写一句"明天再来"就断了
+- `botplay/daily-checkin.mjs` 补注释说明它现在的定位（状态查看页）
+
+### 验证
+
+- 286 个 `.mjs` 语法全过
+- `test/smoke.mjs` **55/55 通过**
+- 命令模块可加载，无 openid 时正确回落提示
+
+---
+
 ## [2.14.1] - 2026-12-08
 
 > 主人截图指出：排行榜的进度条「好难看」+ 「emoji 收敛成一套」。
@@ -1164,47 +1215,3 @@ svcOf(kernel, 'llm')    → ✅ 拿到桥接的 llm
 - README 文件计数更正（21 命令 / 22 hooks / 15 inbound / 10 outbound / 17 tools / 116 lib）
 
 ### 说明
-
-- 本轮**没有行为变更**：13 卡片、15 inbound、7 suites 448 条断言全部照旧通过
-- 冷知识：上游 `ext-packs.js` 的 `EXT_KINDS` 数组里**写了** `botplay`，但没有任何代码拿它去扫 botplay —— 看数组里有名字 ≠ 真被支持
-
-
-## [1.0.57] - 2026-11-23
-
-### 修复（6 项 P0/P1，全部有实测证据）
-
-- **botplay 13 张卡片全部加载失败**（P0）
-  - 现象：`ERR_MODULE_NOT_FOUND`，点卡报「模块加载失败」
-  - 根因：2026-11-23 把 `extension-store.js` 的扩展包回退补丁删掉改「复制同步」，
-    但同步只搬顶层 `*.mjs`，不搬 `lib/` 依赖树
-  - 修法：`lib/pure/botplay-sync.mjs` 增加两棵子树的递归复制
-    （包内 `lib/` → `.qqbot-extensions/lib/`；`botplay/lib/` → `.qqbot-extensions/botplay/lib/`）
-  - 连带修：vendored 依赖（`lib/song/vendor/mp3dec/node_modules/`）必须整包搬，
-    否则 Node 解析 bare specifier 报 `Cannot find package`；`.wasm` / `package.json` 也在白名单内
-
-- **主动逛（R5.7）今日 8/8 群全部 daily-cap**（P0）
-  - 根因：13:48 一次会话内为测试写的 `jj.dailyProactive = 99`（不是脚本，工作区搜不到）
-  - 修法：按日志实测真实次数修正（7 群今天各真逛过 1 次 → 写 1，不是 0）；清 12 个测试群残留
-
-- **`inbound/bilibili-link.mjs` 从未生效**（P1）
-  - 根因：只导出 `run(msg, env)`，而插件 `normalizeInbound` 只认
-    `onInbound` / `onDecide` / `default(函数)` / `default.onDecide` / `default.middleware`
-  - 修法：改成官方早挂点 `onInbound(ctx, next)`；**`ctx.rewrite` 收的是对象**
-    `{ text, reason }` 不是字符串（传字符串会被静默拒绝）
-  - 性能：`resolveConfig()` 原本每条消息 `readFileSync`，加 5 秒 TTL 缓存（实测 30×）
-
-- **`tools/wake_lottery_card.mjs` 点击恒回「拿不到你的身份」**（P1）
-  - 根因：`gidOf` 读 `ctx.peerId`，而真实回调 ctx 顶层**没有** `peerId`（群号在 `peer.groupId`）
-  - 修法：取值链补 `peer.peerId`；用 `firstStr()` 而非 `??`（`??` 遇空串不跳过）
-  - **防回归**：补 `scope === 'c2c'` 早退 —— 单聊时 `peer.peerId` 是对方 openid，
-    不加会让它拿去拼 `/v2/groups/<openid>/messages`，比改前更糟
-
-- **`outbound/56-roam-clean.mjs` 误伤正常消息**（P1）
-  - 现象：`**注意**：明天两点` → `明天两点`；`https://...` → `//...`；换行被压平；
-    `10-ensure-at-back` 刚补的 `<@openid>` 被剥掉
-  - 根因：`sanitizeOutput` 本来只服务 R5.7，被挂到全局出站链后规则过激
-  - 修法：`sanitizeOutput` 加三个开关（**默认 = 旧行为**，保住 444 条既有断言）；
-    出站场景传 `{ stripNamePrefix:false, stripMentions:false, keepLines:true }`；
-    并 pre-mask 保护合法 `<@openid>` / `[rf:]` / `[MEDIA:]`，只剥不合法的 `<@...>`
-
-- **删掉注定被拒的兜底发信**（P1）
