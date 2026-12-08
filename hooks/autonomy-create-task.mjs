@@ -46,17 +46,39 @@ function diag(event, data = {}) {
 
 /** 解析默认 LLM 路由（与 self-create-task 同款）。 */
 async function resolveRoute(llm) {
+  // ★★ 2026-12-08：每一步失败都留痕。
+  //   原来全是 catch { /* ignore */ } —— 只看到 no-route，不知道是哪一环断的。
+  //
+  //   可能断在三个地方：
+  //     ① distiller.js import 失败（路径不对 / 文件不存）
+  //     ② resolveDefaultRoute 返回 undefined（拿不到 provider）
+  //     ③ llm.list() 兜底也失败
+  const spec = 'file://' + dshHome() + '/plugins/dsh-bnnbotbox/lib/memory/distiller.js';
   try {
-    const mod = await import('file://' + dshHome() + '/plugins/dsh-bnnbotbox/lib/memory/distiller.js');
+    const mod = await import(spec);
     const r = await mod.resolveDefaultRoute?.(llm);
-    if (r) return r;
-  } catch { /* ignore */ }
+    if (r) {
+      diag('route-ok', { src: 'distiller', provider: r.provider, model: r.model });
+      return r;
+    }
+    diag('route-null', { src: 'distiller', hasFn: typeof mod.resolveDefaultRoute });
+  } catch (e) {
+    diag('route-import-fail', { spec, err: String(e?.message ?? e).slice(0, 140) });
+  }
   try {
     const list = await llm.list?.();
     if (Array.isArray(list) && list.length) {
-      return { provider: list[0].provider, model: list[0].model || list[0].id };
+      const r = { provider: list[0].provider, model: list[0].model || list[0].id };
+      diag('route-ok', { src: 'llm.list', provider: r.provider, model: r.model });
+      return r;
     }
-  } catch { /* ignore */ }
+    diag('route-list-empty', {
+      isArray: Array.isArray(list),
+      len: Array.isArray(list) ? list.length : String(typeof list),
+    });
+  } catch (e) {
+    diag('route-list-fail', { err: String(e?.message ?? e).slice(0, 140) });
+  }
   return null;
 }
 
