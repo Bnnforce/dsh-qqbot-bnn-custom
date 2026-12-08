@@ -17,6 +17,66 @@
 
 ## [Unreleased]
 
+## [2.16.3] - 2026-12-08
+
+### 诊断 — 日记拿不到 LLM，加细粒度取证
+
+**症状**：`diary-diag.log` 今天有 **8 条** `no-llm`，
+日记文件最新只到 `2026-12-06.md`。
+
+```
+2026-12-08T07:33:17Z [diary] no-llm ctx 存在但拿不到 llm 服务
+2026-12-08T07:35:27Z 同上
+... 共 8 次（每 5 分钟重试一次，一直失败）
+```
+
+**排查结论**：
+
+| 项 | 结果 |
+|---|---|
+| 调度正常 | ✅ `interval everyMs=300000`，5 分钟一轮 |
+| 失败不记 `state.last` | ✅ 所以会一直重试，不是永久跳过 |
+| 失败时间分布 | 15:33 / 15:35 / 15:38 / 15:41 —— **都在 15:28 重启之后** |
+| 插件侧桥 | ❌ **没挂上**（否则 `svcOf` 能拿到） |
+
+**根因方向**：重启后 `dsh-bnnbotbox` 的 `apply()` 里
+`ctx.llm ?? ctx.get?.('llm')` 拿不到服务 ⇒ 跳过挂桥 ⇒
+`svcOf` 的 globalThis 兜底也空了。
+
+### 改动：失败原因拆成三段
+
+原来只说「ctx 存在但拿不到 llm 服务」，三种可能混在一起：
+
+```js
+diag('no-llm', [
+  ctx === undefined ? 'ctx=undefined' : 'ctx存在',
+  'hasGet=' + (typeof ctx?.get),
+  'bridge=' + bridge,          // 全局桥在不在
+].join(' '));
+```
+
+这样下次失败能直接看出断在哪：
+- `bridge=absent` → 插件没挂桥（查插件的 `ctx.get('llm')`）
+- `bridge=exists:undefined` → 桥在但没 stream（服务异常）
+- `hasGet=undefined` → ctx 形状不对
+
+### 配套：插件侧也加了三段探针
+
+`dsh-bnnbotbox/lib/index.js` 里 `ctx.llm` 与 `ctx.get?.('llm')`
+**拆开各自记录**（原来一个 `??` 表达式看不出哪边空），写入
+`~/.dsh/bnnbotbox-probe.log`。
+
+> ⚠️ 这两处探针都要**重启**才生效。
+> 重启后看两个文件就能定位：`bnnbotbox-probe.log`（插件侧）
+> 和 `diary-diag.log`（扩展侧）。
+
+### 验证
+
+- 287 个 `.mjs` 语法全过
+- `test/smoke.mjs` **56/56 通过**
+
+---
+
 ## [2.16.2] - 2026-12-08
 
 ### 修复 — `ext-autonomy-create` 持续 fail（`no-route`）
@@ -1251,102 +1311,3 @@ svcOf(kernel, 'llm')    → ✅ 拿到桥接的 llm
 ### 变更（开源上架准备）
 - 真实群号 `688E3805` → `AAAA0001`、openid 片段 `8648A8EF` → `XXXXXXXX`（注释脱敏）
 - 删除调试残留 `.c.json`（65KB GitHub API 快照）
-- `package.json` 版本滞后修正（1.0.57 → 1.0.69）+ 补 `author` 字段
-- `qqbot-pack.json` 展示名「爱莉希雅自定义扩展」→「群聊玩法扩展」
-- 新增 `SECURITY.md` / `PRIVACY.md`；`PORTING.md` 补「比安安」历史兼容说明
-- `lib/diary/store.mjs` 移除硬编码绝对路径，复用 `dirs.mjs` 的 `PERSONA_ROOT`
-- README 补 4 张效果截图（`docs/screenshots/`）
-
-## [1.0.61] - 2026-11-24
-
-### Changed（架构统一：人格解析只有一条链）
-
-以前「取当前人格」有三套入口，各写各的：
-
-| 入口 | 归一化 | 分群 |
-|---|---|---|
-| `persona-path.currentPersonaOf(env)` | ✅ | ✅ |
-| `botplay/shop.mjs` 直接读 `groupState().persona` | ❌ | ✅ |
-| `hooks/birthday-auto.mjs` 用 `defaultPersona()` | ✅ | ❌ |
-
-现在 `lib/io/persona-store.mjs` 提供**唯一解析入口**：
-- `resolvePersonaName(raw)` —— 位号(1/2) → 精确名 → **别名** → 空串（显式「解析不到」）
-- `normalizePersonaName(raw)` —— 在其上保留历史契约（解析不到回落默认）
-- `aliasIndex()` / `readAliases()` —— 读 `人格/persona-aliases.json`
-
-### Fixed
-
-1. **别名指向非默认人格时静默变成默认**（P1）
-   `normalizePersonaName` 只认精确名，别名一律走最后一行 `return def`；
-   而 `persona-switch` 的 refresh 分支还会把结果**写回状态** ⇒ 该群的选择被永久覆盖。
-   实测：`normalize("阿乙")` → `"甲人格"`（默认），应为 `"乙人格"`。
-   → 别名已并入解析链；refresh 改用 `resolvePersonaName`，解析不到时**保留原值不写回**。
-
-2. **生日祝福用全局默认人格，不分群**（P1）
-   `selfName` 在遍历所有群的循环外只取一次 `defaultPersona()`。
-   群切到 X 后，自身生日判定与文案仍按默认人格 ⇒ 判不出「她自己生日」。
-   → 改为 `personaNameOfGroup(gid)` 按群取。
-
-3. **overlay 把默认人格名写回状态**（P2，已在生产发生）
-   `persona-group-overlay.mjs` 无条件 `gs.persona = selected || def.name`，
-   使「persona 为空 = 未显式设置、跟随默认」的语义失效。
-   实测生产 8 个群全被钉成 `爱莉希雅`，其中 3 个群从没切换过。
-   → 只由用户显式切换写入 `gs.persona`；overlay 只记录 `injectedPersona/injectedSessionId`。
-   改默认人格后，未显式切换的群会**自动跟随**（实测验证）。
-
-4. **事实库回落跨人格**（P2）
-   `resolveDataDir` 找不到 `事实库/<人格>/` 就无条件回落 `事实库/`，
-   正好复现了本模块文件头注释里说要修的那个 bug。
-   → 回落前检查全局目录是否真有内容（只剩人格子目录则不算），并打一次 warn。
-
-5. **小店读人格不归一化**（P3）
-   `botplay/shop.mjs` 是全仓唯一直接用原文人格名的路径。
-   → 过 `normalizePersonaName`。
-
-### 说明
-
-- 人格切换**有意保持开放**（任何群友都能切）——这是最初的设计，不是权限漏洞，未加 isOwner 校验。
-- 数据迁移：清掉 3 个「从没切换过却被自动钉死」的群的 persona 字段，使其恢复「跟随默认」。
-
-## [1.0.60] - 2026-11-24
-
-### Fixed
-
-- **人格切换在全新环境下失效**：`lib/io/persona-store.mjs` 的 `readConfig()` 把兜底默认人格写死成 `‘爱莉希雅’`
-  （2026-11-02 的历史默认值）。后果有两层：
-  ① 全新环境没有 `persona-config.json` 时，它返回一个**并不存在**的人格名，
-     使 `botplay/persona-switch.mjs` 的「角色卡目录里没有可用人格」保护**永远不触发**，
-     点刷新会走到 `composePrompt` 再用失败原因误导用户；
-  ② 把使用者的角色名硬编码进了开源代码。
-
-  现在改为 `配置 → 空串`，由 `defaultPersona()` / `scanPersonaFolder()` 的调用方显式降级。
-  实测：空环境 `readConfig().defaultPersona === ‘’`、`defaultPersona() === null`、
-  点刷新正确返回「刷新失败：角色卡目录里没有可用人格」。
-
-## [1.0.59] - 2026-11-23
-
-### Added
-
-- **插件版本兼容上限检查**。上游只声明 `minPluginVersion`（下限）且加载器不校验，本包补上 `testedWithPlugin` / `maxPluginVersion` 两条自定声明
-- `lib/pure/version.mjs`：`parseVersion` / `compareVersion` / `versionAtLeast` / `checkPluginCompat`（五档：ok / untested / too-new / too-old / unknown）
-- `hooks/zz-version-guard.mjs` 接入检查，超范围**只告警不阻断**（阻断会让用户升级上游后起不来），`compat` 写入 `version-guard.json`
-- `scripts/doctor.mjs` 输出插件版本 + 兼容结论 + 声明范围 + 文件位置
-
-### 为什么（实测 diff 1.13.20 → 1.13.23）
-
-| 上游改动 | 对本包的影响 |
-|---|---|
-| 改了本包打过补丁的 4 个 dist 文件 | 补丁冲突，功能静默失效 |
-| `outboundLastCtxFallback` 默认改为 false（拒发） | `outbound/60-split-bubbles` 里不传 target 的 `ctx.send()` 全部失败 ⇒ 多段回复只有第一段能发出去 |
-
-好消息：契约文件（ext-inbound / ext-hooks / ext-capabilities / extension-store / ext-tool-interaction / middleware-setup）全部未变。
-
-### Changed
-
-- 1.0.58 → 1.0.59
-
-## [1.0.58] - 2026-11-23
-
-### Added
-
-- **首次开源上架**：仓库 <https://github.com/Bnnforce/dsh-qqbot-bnn-custom>（MIT）
