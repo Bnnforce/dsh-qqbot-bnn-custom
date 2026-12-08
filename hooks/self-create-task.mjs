@@ -753,6 +753,9 @@ async function proposeWithLLM(kernel, ctx) {
     }
   } else if (stream?.text) raw = String(stream.text);
 
+  // ★ 2026-12-08：把模型原始输出记下来 —— 这是验证"人格有没有生效"的唯一证据。
+  //   （人格只影响「选什么改」，不影响 JSON 格式；但 raw 里能看出她的理由有没有人味）
+  diag('llm-raw', { len: raw.length, head: raw.slice(0, 240) });
   return parseProposal(raw);
 }
 

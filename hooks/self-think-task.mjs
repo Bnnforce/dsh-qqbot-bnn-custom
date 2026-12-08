@@ -166,10 +166,20 @@ function collectToday() {
  * @returns {Promise<string|null>}
  */
 async function reflectWithLLM(kernel, today) {
+  // ★★ 2026-12-08：全流程诊断 —— 原来所有失败都被 catch 静默吞掉，
+  //   日志里只能看到「降级成 template」，完全不知道为什么。
+  //   现在每一步失败都留痕（event 名前缀 llm-）。
   try {
     // ★ 2026-12-07：svcOf 依次试 kernel/caps/ctx，最后回落插件的 globalThis 桥。
     const llm = svcOf(kernel, 'llm');
-    if (!llm || typeof llm.stream !== 'function') return null;
+    if (!llm || typeof llm.stream !== 'function') {
+      diag('llm-no-service', {
+        hasLlm: Boolean(llm),
+        hasStream: typeof llm?.stream,
+        kernelKeys: kernel && typeof kernel === 'object' ? Object.keys(kernel).slice(0, 8) : String(typeof kernel),
+      });
+      return null;
+    }
 
     // 复用上游 distiller 的调用套路：找默认路由
     //
@@ -182,17 +192,25 @@ async function reflectWithLLM(kernel, today) {
     try {
       const mod = await import(distillerSpec());
       route = await mod.resolveDefaultRoute?.(llm);
-    } catch { /* 拿不到路由就放弃 LLM */ }
+    } catch (e) {
+      diag('llm-route-import-fail', { err: String(e?.message ?? e).slice(0, 120), spec: distillerSpec() });
+    }
     if (!route) {
       try {
         const list = await llm.list?.();
         route = Array.isArray(list) && list.length ? { provider: list[0].provider, model: list[0].model || list[0].id } : null;
-      } catch { /* ignore */ }
+        diag('llm-route-fallback', { got: Boolean(route), listLen: Array.isArray(list) ? list.length : 'n/a' });
+      } catch (e) {
+        diag('llm-route-fail', { err: String(e?.message ?? e).slice(0, 120) });
+      }
     }
-    if (!route) return null;
+    if (!route) { diag('llm-no-route'); return null; }
 
     const prompt = [
-      '你是一个 QQ 群里的 AI，现在要写今天的一句反思。',
+      // ★ 2026-12-08 修：原来这里写「你是一个 QQ 群里的 AI」——
+      //   **与 system 里的人格注入直接打架**，模型会服从更具体的这句，
+      //   于是又变回 AI 腔。现在改成中性的"这次的任务"。
+      '这次的任务：写今天的一句反思。',
       '',
       '今天的真实情况：',
       `- 活跃群数：${today.groups}`,
@@ -244,10 +262,15 @@ async function reflectWithLLM(kernel, today) {
       text = stream;
     }
 
+    // ★ 2026-12-08：把模型原始输出记下来 —— 这是验证"人格有没有生效"的唯一证据。
+    diag('llm-raw', { len: String(text).length, head: String(text).slice(0, 200) });
+
     const line = String(text).trim().split('\n').filter(Boolean)[0] || '';
-    if (!line || line.length > 80) return null;
+    if (!line) { diag('llm-empty', { rawLen: String(text).length }); return null; }
+    if (line.length > 80) { diag('llm-too-long', { len: line.length, head: line.slice(0, 100) }); return null; }
     return line.replace(/^["'「『]|["'」』]$/g, '').trim().slice(0, 60) || null;
-  } catch {
+  } catch (e) {
+    diag('llm-throw', { err: String(e?.message ?? e).slice(0, 160) });
     return null;
   }
 }
