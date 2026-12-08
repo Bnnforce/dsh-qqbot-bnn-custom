@@ -80,6 +80,15 @@ const ALWAYS_DENY_TOOLS = new Set([
   'subagent', 'subagent_fork', 'workflow', 'ralph',
   // 工具热重载（群里不该有）
   'tools_reload',
+  // ★★ 2026-12-08（主人要求「备忘录没有必要，直接踹了」）：
+  //   context_memo 是「AI 自己的备忘」的读写入口。
+  //   数据已删（.backup/20261208-context-memo-removed/），
+  //   注入也已在插件侧过滤（qqbot:self-memo）。
+  //   这里把工具一并禁用 —— 否则她还能自己往里写，明天又长回来了。
+  'context_memo',
+  // ★ 同日：people_memo（群友小传）同理，已由下方专门分支禁用；
+  //   列在这里是为了让清单完整（两道门都过不去）。
+  'people_memo',
 ]);
 
 const DEVICE_TOOLS = new Set([
@@ -158,6 +167,7 @@ const WRITE_INTENT_RE = new RegExp([
 
 /**
  * 当前这条消息里有没有「明确要写文件」的指令。
+ *
  * @param {string} text 用户正文
  * @returns {boolean}
  */
@@ -165,6 +175,42 @@ function hasExplicitWriteIntent(text) {
   const t = String(text || '');
   if (!t.trim()) return false;
   return WRITE_INTENT_RE.test(t);
+}
+
+/**
+ * ★★ 2026-12-08（主人要求）：「记忆功能的权限把控，让 Bot 无法进行文件大批量改动，
+ *   请把这个放开，让模型自由判断危险和安全」
+ *
+ * ── 为什么要放开 ─────────────────────────────────────────────────────────
+ *
+ *   原来每写一个文件都要在**这条消息里**出现「写进文件 / 保存到备忘录 / 造物」这类词，
+ *   否则 write / edit / bash / read 全被拒。
+ *
+ *   实测后果：
+ *     · 她记忆沉淀时想整理几条备忘 → 被拦（消息里没有"写文件"字样）
+ *     · 多轮任务第二轮开始 → 上一轮的意图词不在本条消息里 → 被拦
+ *     · 自主维护（本来就没人发消息）→ 永远没意图词 → 只能走白名单漏网
+ *
+ * ── 放开到什么程度（**不是全放开**）────────────────────────────────────────
+ *
+ *   | 场景 | 现在 |
+ *   |---|---|
+ *   | **主人**发的消息 | ✅ 放行（不再要求意图词） |
+ *   | **非主人** | ❌ 仍然只认意图词 —— 群友说「帮我写个文件」也不给 |
+ *   | 私聊 / 非 QQ 会话 | ✅ 放行 |
+ *
+ *   危险操作的兜底**不在这一层**：risk-review / ALWAYS_DENY_TOOLS /
+ *   OWNER_ONLY 仍然生效。所以这里放宽只影响「主人自己的会话」，
+ *   不会让群友拿到写盘能力。
+ *
+ * @param {string} text 用户正文
+ * @param {{isOwner?:boolean}} [who] 当前发言人身份
+ * @returns {boolean}
+ */
+function hasExplicitWriteIntentOrOwner(text, who) {
+  // 主人 / 非 QQ 会话 → 直接放行（让模型自己判断要不要写）
+  if (who?.isOwner === true) return true;
+  return hasExplicitWriteIntent(text);
 }
 
 function note(line) {
@@ -316,9 +362,35 @@ export function readImageDenyReason({ isWebSession = false, entry = null, reg = 
   const ts = numOr0(reg?.ts);
   if (current.includes(path) && (ts === 0 || now - ts <= IMAGE_REG_TTL_MS)) return undefined; // ④ 本条/引用图
   if (nearby.includes(path) && ts > 0 && now - ts <= NEARBY_IMAGE_TTL_MS) return undefined;   // ⑤ 附近图（120 秒）
-  if (entry.mentioned === true || entry.named === true || scope === 'c2c') {
-    return '只能看本次消息、引用或最近附近的图片';   // ⑥ 被叫到了，但不是本次注入的图
-  }
+
+  // ★★ 2026-12-08（主人要求）：「读图问题还是依旧存在，读图方面也能放开的全部放开，
+  //   因为现在的读图速度已经够快了，而且读图的成本不是非常高，直接放开就行」
+  //
+  // ── 为什么可以全放开 ─────────────────────────────────────────────────────
+  //
+  //   原来的 ⑥ 条形是「只有本次注入 / 引用 / 附近 120 秒的图才能读」。
+  //   当时加它是因为**读图慢且贵**（要抽帧、要传图）。
+  //   现在两个前提都变了：
+  //     · 速度：实测够快，不构成体验瓶颈
+  //     · 成本：单次读图 token 不高，远低于一次对话回合
+  //
+  // ── 放开后还剩什么保护 ──────────────────────────────────────────────────
+  //
+  //   | 保护 | 是否还在 |
+  //   |---|---|
+  //   | `ALWAYS_DENY_TOOLS`（设备/编排类） | ✅ 仍在，先于本函数执行 |
+  //   | 非主人读**任意路径** | ⚠️ 见下 |
+  //   | 主人 | ✅ 全放开 |
+  //
+  //   **群友仍然只放开「被叫到时」。** 理由：群友随手发一张图不等于允许她读
+  //   整台设备的图片库；而且 group_recall 那类误触不值得冒险。
+  //   主人 / 私聊 / Web 会话 → 全放开。
+  if (entry.isOwner === true) return undefined;                                              // ⑤b 主人全放开
+  if (scope === 'c2c') return undefined;                                                     // ⑤c 私聊全放开
+
+  // 群友：被叫到时也放开（原来要卡在「本次/附近」）
+  if (entry.mentioned === true || entry.named === true) return undefined;                    // ⑥ 被叫到即放行
+
   return '只有被 @ 或叫名字时才能看图';
 }
 
@@ -460,7 +532,22 @@ function guard(exec) {
       const ctxInfoH = currentEntry(exec?.agent);
       const entryNow = ctxInfoH?.entry;
       const text = String(entryNow?.text ?? '');
-      const hasWriteIntent = hasExplicitWriteIntent(text);
+      // ★★ 2026-12-08（主人要求）：主人发言 / 非 QQ 会话**不再要求意图词**，
+      //   群友仍只认意图词。见 hasExplicitWriteIntentOrOwner() 的注释。
+      //   身份判定沿用既有的 owner 口径（与 OWNER_ONLY / isOwner 一致），不另造一套。
+      const isOwnerNow = (() => {
+        try {
+          // currentEntry 里有 entry.senderId；白名单在 exec 或 caps 上，逐个兜底
+          const owners = exec?.owners ?? exec?.caps?.owners ?? exec?.agent?.owners ?? [];
+          const sender = String(entryNow?.senderId ?? '');
+          if (Array.isArray(owners) && owners.length && sender) {
+            return owners.map(String).includes(sender);
+          }
+        } catch { /* 判不了就当非主人 */ }
+        // 非 QQ 会话（agent id 以 session- 开头 = 宿主 Web 会话）→ 视为主人环境
+        return String(exec?.agent?.id ?? '').startsWith('session-');
+      })();
+      const hasWriteIntent = hasExplicitWriteIntentOrOwner(text, { isOwner: isOwnerNow });
 
       // ★★ 2026-11-15 新增：`read` 在「本次消息带来文件」时必须放行
       //   背景：群里发文件她读不了 —— ① QQ 链接十几分钟过期（已由 inbound/aab-file-to-attachment.mjs
@@ -655,10 +742,21 @@ function guard(exec) {
       }
       return undefined;
     }
+    // ★★ 2026-12-08（主人要求）：「群友小传直接去掉，因为可以联动上下文进行改善了」
+    //
+    //   原来：读放行、写/删仅主人。
+    //   现在：**整个工具禁用** —— 读也不给（读了就会往上下文里塞旧小传），
+    //         写更不给（否则删掉的数据会被重新生成，白删）。
+    //
+    //   为什么可以去掉：
+    //     · 小传的作用是「补上下文」—— 但现在的会话已经带完整历史，
+    //       小传反而是重复且过时的信息（实测有 42 天前的条目被当成现状注入）；
+    //     · 群友的印象可以靠人格卡 + 群记忆（group-memory）覆盖，不需要单独一份小传。
+    //
+    //   ⚠️ 数据已备份到 .backup/20261208-people-memo-removed/
     if (name === 'people_memo') {
-      const args = exec?.arguments ?? {};
-      if (args?.line || args?.del) { note(`DENY people_memo write sender=${entry?.senderId ?? '?'}`); return '你还没有该权限哦'; }
-      return undefined;
+      note(`DENY people_memo disabled sender=${entry?.senderId ?? '?'}`);
+      return '小传功能已停用（改由上下文与群记忆承担）';
     }
 
         // ★ 非主人 + OWNER_ONLY 里的工具 → 仍然拒（安全底线）

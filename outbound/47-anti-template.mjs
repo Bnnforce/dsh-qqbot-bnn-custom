@@ -240,19 +240,40 @@ export default async function onOutbound(ctx, next) {
       kept.push(line);
     }
     const cleaned = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    // ★ 2026-12-08：原来这里会 annihilate 整条。
+    //   但"全是内部信息"这个判定靠正则，可能误伤（比如她真想贴一段路径）。
+    //   改成：清不掉就原样发，由 99-final-leak-check 那道闸兜底（那边判定更细）。
     if (!cleaned) {
-      try { ctx.annihilate?.('正文全是内部信息，已拦截（anti-template 兜底）'); } catch { /* ignore */ }
-      return;
+      try { ctx.note?.('anti-template: 清理后为空，放行原文本'); } catch { /* ignore */ }
+      return next();
     }
     let out = cleaned;
     if (dropped) {
       try { ctx.note?.(`anti-template: 清理 ${dropped} 行内部信息`); } catch { /* ignore */ }
     }
 
+    // ★★ 2026-12-08（主人要求「硬约束太紧」）：**只告警，不改写**
+    //
+    // ── 原来 ──────────────────────────────────────────────────────────────
+    //   ① 最近 3 条都以同一个 2-4 字词开头 → **削掉那个开头**
+    //   ② 本条前 12 字与最近 5 条任一条相似 ≥80% → **削掉重复部分**
+    //   ③ 最近 3 条都以问号结尾 → **删掉末尾追问句**
+    //
+    // ── 为什么不行 ────────────────────────────────────────────────────────
+    //   削开头会**削断句子**：「好的，我这就去」→「，我这就去」。
+    //   削结尾会**删掉真心想问的问题** —— 而连续的追问常常是正当的
+    //   （群里没人回答，她再问一次是对的）。
+    //
+    //   更根本的是：**「撞车」不等于「说错了」**。
+    //   她连说三句"好的"可能是因为同一个人连发了三件事，
+    //   机械削掉反而让句子变得别扭。
+    //
+    // ── 现在 ──────────────────────────────────────────────────────────────
+    //   跑一遍检测，把撞车情况**记进日志**（recent-replies.json + note），
+    //   正文**原样发出**。要不要改由她自己判断 —— 规则里已写明别重样。
     const r = antiTemplate(out, recent, cfg);
-    if (r.reasons.length && r.text !== out) {
-      out = r.text;
-      try { ctx.note?.(`反模板：${r.reasons.join(',')}`); } catch { /* ignore */ }
+    if (r.reasons.length) {
+      try { ctx.note?.(`反模板告警（未改写）：${r.reasons.join(',')}`); } catch { /* ignore */ }
     }
 
     if (out !== raw) {

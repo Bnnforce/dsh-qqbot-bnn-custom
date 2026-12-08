@@ -246,7 +246,7 @@ export async function onInbound(ctx, next) {
     const textNow = String(ctx.text ?? '');
     // ⚠️ 2026-12-01 补「看这个」——原来只写了「看看这/你看这个」，
     //   而「看这个」是最常见的说法之一（测试里就是用这句暴露的）。
-    const askingAboutImage = /这张|这图|这个图|看这个|看看这|看下这|你看|这是谁|图里|帮我看看|认得|认得出/u.test(textNow);
+    const askingAboutImage = /这张|这图|这个图|看这个|看看这|看下这|你看|这是谁|图里|帮我看看|认得|认得出|有个这个|有这个|刚才那/u.test(textNow);
     const hasOwnAttachment = current.hadImage || quoted.hadImage;
     if (!paths.length && !hasOwnAttachment && askingAboutImage && !textNow.trimStart().startsWith('/')) {
       nearby = nearbyMedia(ctx, { maxAgeMs: 90_000, maxMessages: 6, maxImages: 2 });

@@ -1,8 +1,8 @@
 /**
  * dedupe-replies — 出站去重 + 「最近回复」台账（硬性规则 P0R）
  *
- * ① 同会话 8 秒内完全相同的正文 → annihilate 丢弃；
- * ② 2 分钟内同一段长回复 → 视为复读，丢弃；
+ * ① 同会话 8 秒内完全相同的正文 → **只记不丢**（2026-12-08 改，见下方注释）；
+ * ② 2 分钟内同一段长回复 → **只记不丢**；
  * ③ 最近回复台账 + lastSentFingerprint：成功发送后落盘，重启仍能恢复去重窗口；
  * ④ 开场相似告警：默认只写 dedupe-style.jsonl，不拦截、不改正文。
  */
@@ -111,18 +111,34 @@ export default async function onOutbound(ctx, next) {
     const n = norm(text);
     const fp = fingerprintOf(text);
 
-    // ① 8 秒内完全相同 → 丢弃
+    // ★★ 2026-12-08（主人要求「硬约束太紧，导致功能实现不了」）：**丢弃改成告警**
+    //
+    // ── 原来怎么做的 ──────────────────────────────────────────────────────
+    //   ① 8 秒内正文完全相同 → annihilate 整条丢弃
+    //   ② 2 分钟内长回复重复   → annihilate 整条丢弃
+    //
+    // ── 为什么不行 ────────────────────────────────────────────────────────
+    //   去重的本意是「别复读刷屏」，但**完全相同的正文 ≠ 不该发**：
+    //
+    //     · 群友连问两次同一句话（网络重发 / 没看到上一条）→ 她第二次被静默丢弃，
+    //       群友看到的是「**她不回我**」—— 这比复读严重得多；
+    //     · 定时任务与聊天撞车时，正确的那条被丢掉，错的那条留下了。
+    //
+    //   而且 annihilate 是**静默**的：不报错、不留痕（除了日志），
+    //   主人永远不知道刚才为什么少了一句回复。
+    //
+    // ── 现在怎么做 ────────────────────────────────────────────────────────
+    //   **不丢，只记。** 两条规则都改成写 dedupe-style.jsonl 留痕，正文照发。
+    //   真正的"复读刷屏"由 47-anti-template 的跨条描述去处理（那边是改写不是丢弃）。
     const dup = list.find((e) => e && e.n === n && now - Number(e.at || 0) < DEDUPE_MS);
     if (dup) {
-      try { ctx.annihilate?.(`P0R：${DEDUPE_MS / 1000} 秒内同一会话重复出站，已丢弃`); } catch { /* ignore */ }
-      return;
+      logStyle({ at: now, event: 'dedupe-same-8s', key, len: n.length });
     }
-    // ①-b 2 分钟内同一段长回复 → 丢弃
+    // ①-b 2 分钟内同一段长回复 → 同样只记
     if (n.length >= STALE_MIN_LEN) {
       const stale = list.find((e) => e && e.n === n && now - Number(e.at || 0) < STALE_MS);
       if (stale) {
-        try { ctx.annihilate?.(`防错位：${STALE_MS / 1000} 秒内同一段长回复重复出站，已丢弃`); } catch { /* ignore */ }
-        return;
+        logStyle({ at: now, event: 'dedupe-stale-2m', key, len: n.length });
       }
     }
 
