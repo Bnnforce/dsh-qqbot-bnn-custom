@@ -17,6 +17,82 @@
 
 ## [Unreleased]
 
+## [2.21.0] - 2026-12-09
+
+### 一句话：砍掉整条空转的自主链路，代码量减 2000+ 行
+
+> 主人：「砍掉」「方向相关的也去掉」。
+
+## 盘查结论
+
+拿真实数据统计了 6 个自主任务的产出，**全部为零**：
+
+| 任务 | 执行次数 | 实际产出 |
+|---|---|---|
+| `self-create`（造物） | 82 | **0**（`reason` 全是 `"T"`，文件 mtime 停在 12-07） |
+| `self-think`（反思） | 8 | **0**（全部 `source:"template"`、`wrote:false`） |
+| `self-evolve`（演化） | 47 | **0**（全部 `no-change` / `feedback-rejected`） |
+| `autonomy-maintain`（维护） | 58 | **0**（只报 `healthy:true`） |
+| `autonomy-create`（造物） | 184 | **0**（55 次 `no-route`、48 次 `no-plan`） |
+| `autonomy-inbox`（收件箱） | 13 | **0**（最后 `scanned:1, ran:0, skipped:1`） |
+
+**损耗**：1057 条日志 / 约 100KB，每轮都调 LLM 却拿不到路由。
+
+## 删了什么
+
+### hook（6 个）
+```
+self-create-task.mjs
+self-think-task.mjs
+self-evolve-task.mjs
+autonomy-maintain.mjs
+autonomy-create-task.mjs
+autonomy-inbox.mjs
+```
+
+### 命令（2 个）
+```
+commands/造物.mjs    （依赖已删的 findWork）
+commands/方向.mjs    （方向卡系统）
+```
+
+### 方向系统（整条）
+```
+lib/io/autonomy-directions.mjs   683 行
+lib/io/autonomy-create.mjs       282 行
+lib/io/autonomy-engine.mjs       330 行
+lib/io/autonomy-verify.mjs
+scripts/init-directions.mjs
+test/directions.mjs
+templates/自主方向/
+```
+
+**合计约 2000 行。**
+
+## 保留了什么
+
+| 项 | 理由 |
+|---|---|
+| `self-bored-task`（无聊） | 本质是「找人聊天」，属于主动社交不是自主动手 |
+| 日记 | 用户能看到的实际产物（按主人要求不动） |
+| 群史 | 同上 |
+
+## 顺带修的
+
+`commands/造物.mjs` 被删后，`check-release.mjs` 自检报「造物.mjs 加载失败」——
+这次一起清掉了。
+
+## 迁移去向
+
+有产出的部分（日报/自检/上游/重启）已迁到 **dsh-bnnbotbox 3.20.0** 的 `lib/autopilot/`。
+
+## 验证
+
+- 274 个 `.mjs` 语法全过（原 288 → 减 14 个文件）
+- `test/smoke.mjs` **57/57 通过**
+
+---
+
 ## [2.20.0] - 2026-12-09
 
 ### 一句话：找到「自主系统一直不开子会话」的真根因 —— 调度器传参传错了
