@@ -25,6 +25,26 @@ import { reviewToolCall, describeReview, decidePolicy, isUserDataPath, RISK } fr
 import { registerWithFallback } from './zz-central-scheduler.mjs';
 import { DATA_ROOT, WORKSPACE_ROOT } from '../lib/pack-paths.mjs';
 import { IMAGE_ROOT } from '../lib/dirs.mjs';
+// ★ 2026-12-09（主人要求「群友小传拉回来，做好适配和开关」）：
+//   开关与参数统一在 lib/people-memo/config.mjs（主人可手改 people-memo-config.json）。
+//   这个 import 是**静态**的：config.mjs 只做纯函数与常量，没有 IO 副作用，
+//   加载失败=包加载失败，比"静默降级成关着"更容易发现问题。
+//   读盘在 readPeopleMemoConfig() 内部，带 try-catch，不会抛。
+import { readPeopleMemoConfig } from '../lib/people-memo/config.mjs';
+import { resolveWho } from '../lib/people-memo/store.mjs';
+
+/** 缓存 10 秒：配置改完最多 10 秒生效，又不必每次 tool call 都读盘。 */
+let _pmCfg = { at: 0, val: null };
+const PM_CFG_TTL_MS = 10 * 1000;
+function peopleMemoConfig() {
+  const now = Date.now();
+  if (_pmCfg.val && now - _pmCfg.at < PM_CFG_TTL_MS) return _pmCfg.val;
+  try { _pmCfg = { at: now, val: readPeopleMemoConfig() }; } catch { /* 用上次的 */ }
+  return _pmCfg.val || { enabled: false, guestCanWriteSelf: true, guestCanDeleteSelf: true };
+}
+function peopleMemoReady() {
+  try { return peopleMemoConfig().enabled === true; } catch { return false; }
+}
 
 export const name = 'zz-tool-security-guard';
 
@@ -86,9 +106,9 @@ const ALWAYS_DENY_TOOLS = new Set([
   //   注入也已在插件侧过滤（qqbot:self-memo）。
   //   这里把工具一并禁用 —— 否则她还能自己往里写，明天又长回来了。
   'context_memo',
-  // ★ 同日：people_memo（群友小传）同理，已由下方专门分支禁用；
-  //   列在这里是为了让清单完整（两道门都过不去）。
-  'people_memo',
+  // ★★ 2026-12-09（主人要求「群友小传拉回来」）：
+  //   people_memo 已从本表**移出** —— 它现在由下方专门分支按「开关 + 身份」裁决，
+  //   而不是无条件拒绝。不要加回来：加回来会把下面那套细粒度判断整个短路掉。
 ]);
 
 const DEVICE_TOOLS = new Set([
@@ -729,19 +749,71 @@ function guard(exec) {
       if (deny) note(`DENY read_image why="${deny}" sender=${entry?.senderId ?? '?'} path=${rawPath.slice(-80)}`);
       return deny;
     }
-    // ★★ 2026-12-09 修（位置错）：这一段原来在 isOwner 放行**之后**，
-    //   而 L732 `if (isOwner) return undefined` 已经把主人提前放行了
-    //   ⇒ 主人调 people_memo 永远走不到禁用分支，注释写的「读也不给」形同虚设。
-    //   现在提到放行之前：不分身份，一律禁用。
+    // ═══════════════════════════════════════════════════════════════════════
+    // ★★ 2026-12-09（主人要求「群友小传拉回来，做好适配和开关」）：
     //
-    // ★★ 2026-12-08（主人要求）：「群友小传直接去掉，因为可以联动上下文进行改善了」
-    //   原来：读放行、写/删仅主人。
-    //   现在：**整个工具禁用** —— 读也不给（读了就会往上下文里塞旧小传），
-    //         写更不给（否则删掉的数据会被重新生成，白删）。
-    //   ⚠️ 数据已备份到 .backup/20261208-people-memo-removed/
+    //   2026-12-08 曾整个禁用（不分身份连读都不给），根因不是功能本身没用，
+    //   是**上游注入不看时间** —— 43 天前的「近期在改…」被当成现状每轮塞进上下文。
+    //   现在时效问题在 lib/people-memo/store.mjs 的 layeredLines() 里解决了
+    //   （超龄丢弃 / 近期的加「N 天前」），所以恢复功能并按身份细粒度裁决：
+    //
+    //   | 操作 | 主人 | 群友 |
+    //   |---|---|---|
+    //   | 读（不传 line / del） | ✅ | ✅（只读自己那页历史上写得出来，见下） |
+    //   | 写（传 line） | ✅ 任何人 | ⚠️ 只能记**当前发话人自己** |
+    //   | 删（del=true） | ✅ 任何人 | ⚠️ 只能删自己 |
+    //
+    //   为什么群友只能写自己：
+    //     小传是「她顺手记下的、旁人也复述得出来的事实」。允许群友替别人立传 =
+    //     允许往她的人格记忆里塞别人的黑料，这是不可接受的口子。
+    //     （上游工具本身也做了一次 openid 反查，这里是第二道门。）
+    //
+    //   功能总开关在 {EXT_DATA}/people-memo-config.json（enabled，默认 false）。
+    //   关着时整条链路静默：工具直接拒绝、不注入、不落盘。
+    // ═══════════════════════════════════════════════════════════════════════
     if (name === 'people_memo') {
-      note(`DENY people_memo disabled sender=${entry?.senderId ?? '?'}`);
-      return '小传功能已停用（改由上下文与群记忆承担）';
+      if (!peopleMemoReady()) {
+        note(`DENY people_memo disabled sender=${entry?.senderId ?? '?'}`);
+        return '这个功能我暂时没开（主人可以在 people-memo-config.json 里打开）';
+      }
+      const args0 = exec?.arguments ?? {};
+      const isWrite = typeof args0?.line === 'string' && args0.line.trim().length > 0;
+      const isDelete = args0?.del === true;
+      if (!isWrite && !isDelete) return undefined;   // 只读 → 放行
+
+      // 主人：写/删任何人
+      if (isOwner) return undefined;
+
+      // 群友：只能操作**自己**
+      const cfg0 = peopleMemoConfig();
+      const selfId = String(entry?.senderId ?? '').trim();
+      const who = String(args0?.who ?? '').trim();
+      const selfName = String(entry?.senderName ?? '').trim();
+      if (isDelete && cfg0.guestCanDeleteSelf !== true) {
+        note(`DENY people_memo guest-delete sender=${selfId}`);
+        return '删小传这种事，让主人来吧';
+      }
+      if (isWrite && cfg0.guestCanWriteSelf !== true) {
+        note(`DENY people_memo guest-write sender=${selfId}`);
+        return '这个我自己记就好，你不用管';
+      }
+      // who 必须指向当前发话人。
+      // ★ 2026-12-09：不能只做字符串相等 —— 模型传进来的 who 可能是昵称的一部分，
+      //   而 senderName 是完整群名片，直接比会**误拒自己人**（这类"看着像越权、其实是认不出"的
+      //   误拒最难排查）。所以先过 resolveWho() 用群成员台账解析成 openid 再比。
+      if (!selfId) {
+        note('DENY people_memo no-sender who=' + who.slice(0, 24));
+        return '这会儿认不出你是谁，等下再说？';
+      }
+      const resolved = resolveWho(who, String(entry?.peerId ?? ''));
+      const matchSelf = resolved === selfId
+        || who === selfId
+        || (selfName && (who === selfName || selfName.includes(who) || who.includes(selfName)));
+      if (!matchSelf) {
+        note(`DENY people_memo guest-other sender=${selfId} who=${who.slice(0, 24)} resolved=${resolved.slice(0, 12)}`);
+        return '只能记你自己哦，别人的事得他本人在场';
+      }
+      return undefined;
     }
 
     if (isOwner) return undefined;
