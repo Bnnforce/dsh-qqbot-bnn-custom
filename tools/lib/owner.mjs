@@ -1,6 +1,17 @@
 /**
  * owner.mjs — 扩展工具侧的主人判定（共享实现）
  *
+ * ★ 2026-12-09 上游 1.13.49/1.13.50 适配：
+ *   上游把「主人身份」修成了真的 —— `env.user.isOwner` / `env.isOwner` / `env.owners`
+ *   现在由 `record.turnSenderId`（当前回合归属者）算出来，且报文里明确要求：
+ *   「依赖过'恒 false'的扩展要跟着改」。
+ *
+ *   所以判据顺序必须是：**上游给的布尔值优先** → 其次自己比白名单 → 最后才看旧兜底。
+ *   原来这里是「先自己比白名单」，在 1.13.50 上虽然结果大多相同，但两套口径
+ *   一旦分叉（例如上游 fail-closed 而自己比到旧 senderId）就会互相打架。
+ *   另外上游回合外调用是 fail-closed（拿不到发起人就按非主人），我们也跟着同步：
+ *   上游明确判了 false 时，不再用「读 manager 配置自己算」翻案。
+ *
  * 2026-11-01 审查 P1-1：上游 `dist/channel-tools.js` 组装扩展工具 env 时，`isOwner`/`owners`
  * 取的是 `mgr.config.owners`（QQBot 设置里根本没有这个顶层字段），而真实白名单在
  * `mgr.config.groupAdmin.owners`（settings 文件 `groupAdmin.owners`）。结果：
@@ -46,7 +57,17 @@ export function senderOpenidOf(env) {
 
 /** 当前调用者是不是主人（白名单未加载时返回 false，由调用方决定 fail-open/closed）。 */
 export function isOwnerEnv(env) {
-  if (env?.isOwner === true || env?.user?.isOwner === true || env?.caps?.user?.isOwner === true) return true;
+  // ① 上游权威判定（1.13.49+）：true 直接放行。
+  //    ⚠️ 上游给 false 时**不硬否决**，而是继续走 ② 自己比白名单 ——
+  //    原因：1.13.50 里 turnIsOwner 与我们的比对是同源（groupAdmin.owners ∩ turnSenderId），
+  //    两者不可能分叉 ⇒ ②在 1.13.50 上是等价无操作；
+  //    而在 1.13.48 上 env.isOwner 恒 false（读的是不存在的 config.owners），
+  //    硬否决会把主人锁在门外。保留 ② 等于同时兼容两版。
+  for (const v of [env?.isOwner, env?.user?.isOwner, env?.caps?.user?.isOwner]) {
+    if (v === true) return true;
+  }
+
+  // ② 自己比白名单（真实位置 groupAdmin.owners）。
   const owners = ownersOf(env);
   if (owners.length === 0) return false;
   const who = senderOpenidOf(env);

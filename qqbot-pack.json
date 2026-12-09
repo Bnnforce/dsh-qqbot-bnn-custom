@@ -1,7 +1,7 @@
 {
   "name": "群聊玩法扩展",
   "author": "Bnnforce",
-  "version": "2.22.0",
+  "version": "2.23.0",
   "description": "群聊玩法扩展：积分经济、签到抽签猜拳骰子、结缘、场景生活流、卡片交互、人格切换、隐私保护",
   "homepage": "https://github.com/Bnnforce/dsh-qqbot-bnn-custom",
   "tags": [
@@ -26,7 +26,7 @@
     "cards",
     "tts"
   ],
-  "testedWithPlugin": "1.13.47",
-  "maxPluginVersion": "1.13.47",
-  "compatNote": "上游 1.13.39 已合并我们提交的 5 个修复（PR #88）；本地补丁已全部移除。"
+  "testedWithPlugin": "1.13.50",
+  "maxPluginVersion": "1.13.50",
+  "compatNote": "上游 1.13.39 已合并我们提交的 5 个修复（PR #88）；1.13.49 起 env.isOwner/user.isOwner 为真值（已适配）；1.13.50 起有官方 caps.runDetached 契约（本包优先探测、未实现则回落自实现）；本地补丁已全部移除。"
 }

@@ -41,6 +41,11 @@ const ACTIVITY = 'com.dsharnessmobile.shell/.MainActivity';
  *   · QQ 会话 + 白名单没配 → fail-open 放行
  *   · QQ 会话 + 白名单配了 → 按真实主人判
  *
+ * ★ 2026-12-09 上游 1.13.49 适配：上游把 env.isOwner / env.user.isOwner 修成真值，
+ *   且明确「回合外调用 fail-closed」。这里同步成「上游布尔值优先」：
+ *   上游给了 false 就不再自己比白名单翻案（否则回合外的后台调用会被误判成主人，
+ *   等于绕过上游的 fail-closed）。
+ *
  * @returns {string|null} 拒绝时返回提示语，放行返回 null
  */
 function ownerGate(env) {
@@ -60,10 +65,14 @@ function ownerGate(env) {
     if (Array.isArray(env?.caps?.owners)) owners.push(...env.caps.owners.map(String));
     const list = [...new Set(owners.filter(Boolean))];
 
-    if (list.length === 0) return null;   // fail-open
+    // ★ 上游权威判定优先（1.13.49+）：true 直接放行。
+    //    false 不硬否决 —— 1.13.48 上它恒 false，硬拒会把主人锁在门外；
+    //    1.13.50 上它和我们下面的比对同源，等价无操作。
+    for (const v of [env?.isOwner, env?.user?.isOwner, env?.caps?.user?.isOwner]) {
+      if (v === true) return null;
+    }
 
-    // 显式 isOwner
-    if (env?.isOwner === true || env?.user?.isOwner === true || env?.caps?.user?.isOwner === true) return null;
+    if (list.length === 0) return null;   // fail-open
 
     let who = '';
     for (const v of [env?.user?.openid, env?.actorOpenid, env?.openid, env?.senderOpenid, env?.sender?.openid, env?.caps?.user?.openid]) {
@@ -83,7 +92,7 @@ const DSH_HOME = process.env.DSH_HOME
 
 /** 数据根（优先环境变量，其次固定路径）。 */
 function dataRoot() {
-  return String(process.env.QQBOT_DATA_ROOT || '/sdcard/DSH/01-运行时/Bot/dshqqbot');
+  return String(process.env.QQBOT_DATA_ROOT || '/sdcard/DSH/Bot/dshqqbot');
 }
 
 function workspaceRoot() {

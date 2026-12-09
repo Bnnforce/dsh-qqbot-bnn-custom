@@ -729,6 +729,21 @@ function guard(exec) {
       if (deny) note(`DENY read_image why="${deny}" sender=${entry?.senderId ?? '?'} path=${rawPath.slice(-80)}`);
       return deny;
     }
+    // ★★ 2026-12-09 修（位置错）：这一段原来在 isOwner 放行**之后**，
+    //   而 L732 `if (isOwner) return undefined` 已经把主人提前放行了
+    //   ⇒ 主人调 people_memo 永远走不到禁用分支，注释写的「读也不给」形同虚设。
+    //   现在提到放行之前：不分身份，一律禁用。
+    //
+    // ★★ 2026-12-08（主人要求）：「群友小传直接去掉，因为可以联动上下文进行改善了」
+    //   原来：读放行、写/删仅主人。
+    //   现在：**整个工具禁用** —— 读也不给（读了就会往上下文里塞旧小传），
+    //         写更不给（否则删掉的数据会被重新生成，白删）。
+    //   ⚠️ 数据已备份到 .backup/20261208-people-memo-removed/
+    if (name === 'people_memo') {
+      note(`DENY people_memo disabled sender=${entry?.senderId ?? '?'}`);
+      return '小传功能已停用（改由上下文与群记忆承担）';
+    }
+
     if (isOwner) return undefined;
 
     if (name === 'send_media') {
@@ -742,23 +757,6 @@ function guard(exec) {
       }
       return undefined;
     }
-    // ★★ 2026-12-08（主人要求）：「群友小传直接去掉，因为可以联动上下文进行改善了」
-    //
-    //   原来：读放行、写/删仅主人。
-    //   现在：**整个工具禁用** —— 读也不给（读了就会往上下文里塞旧小传），
-    //         写更不给（否则删掉的数据会被重新生成，白删）。
-    //
-    //   为什么可以去掉：
-    //     · 小传的作用是「补上下文」—— 但现在的会话已经带完整历史，
-    //       小传反而是重复且过时的信息（实测有 42 天前的条目被当成现状注入）；
-    //     · 群友的印象可以靠人格卡 + 群记忆（group-memory）覆盖，不需要单独一份小传。
-    //
-    //   ⚠️ 数据已备份到 .backup/20261208-people-memo-removed/
-    if (name === 'people_memo') {
-      note(`DENY people_memo disabled sender=${entry?.senderId ?? '?'}`);
-      return '小传功能已停用（改由上下文与群记忆承担）';
-    }
-
         // ★ 非主人 + OWNER_ONLY 里的工具 → 仍然拒（安全底线）
         if (OWNER_ONLY.has(name)) {
           note(`DENY owner-only name=${name} sender=${entry?.senderId ?? '?'}`);

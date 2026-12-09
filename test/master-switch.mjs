@@ -2,7 +2,7 @@ import { pathToFileURL } from 'node:url';
 let pass = 0, fail = 0;
 const ok = (c, n, x) => (c ? (pass++, console.log('  ✅', n)) : (fail++, console.log('  ❌', n, x ? '| ' + x : '')));
 
-const M = await import(pathToFileURL('/sdcard/DSH/01-运行时/Bot/dshqqbot/extension-packs/bnn-custom/lib/central-core.mjs').href);
+const M = await import(pathToFileURL('/sdcard/DSH/Bot/dshqqbot/extension-packs/bnn-custom/lib/central-core.mjs').href);
 
 /* __MAIN_GUARD__
  * 2026-12-06：原来整段逻辑写在模块顶层 ⇒ 任何 import() 都会执行副作用

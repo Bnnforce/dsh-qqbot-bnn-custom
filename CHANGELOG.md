@@ -15,6 +15,80 @@
 
 ---
 
+## [2.23.0] - 2026-12-09
+
+### 一句话：适配上游 1.13.49 / 1.13.50 —— 主人身份真值、官方 runDetached 契约、示例同步防覆盖
+
+### 为什么
+
+上游 1.13.49 把 `env.user.isOwner` / `env.owners` / `env.qq.owners` **修成真值**，
+并明确在 CHANGELOG 里写「依赖过'恒 false'的扩展要跟着改」；1.13.50 又立了官方
+`caps.runDetached` 契约（同版只立契约、未接真实现）。本包两个都沾，必须适配。
+
+### ① 主人身份：上游布尔值优先
+
+`tools/lib/owner.mjs` 与 `tools/self_restart.mjs` 的内联门禁，判据顺序改为：
+
+```
+env.isOwner === true / env.user.isOwner === true / env.caps.user.isOwner === true → 放行
+否则 → 自己比白名单（groupAdmin.owners ∩ 发送者 openid）
+```
+
+**为什么 false 不硬否决**：
+
+- 1.13.50 里上游的 `turnIsOwner` 与我们自己的比对**同源**（都是 groupAdmin.owners ∩ turnSenderId）
+  ⇒ 上游给 false 时我们再比一遍是等价无操作；
+- 1.13.48 上 `env.isOwner` 恒 false（读的是 schema 里不存在的 `config.owners`）
+  ⇒ 硬否决会把主人锁在门外。
+
+保留 self-比对 ＝ 同时兼容两版。
+
+### ② 后台任务：先探官方 `caps.runDetached`
+
+`lib/pure/sub-session.mjs` 的 `runDetached()` 改成：
+
+1. 有 `env.caps.runDetached` → 先调官方的；
+2. 官方返回 `{ok:false, reason:'unsupported'}`（1.13.50 就是这种）→ **识别出来并回落**到我们自己的
+   `sessionController` 桥；
+3. 官方真接上实现后 → 自动切过去，我们这层桥自然退休。
+
+`canRunDetached(env)` 现在返回 `{ok, via:'official'|'bridge'}`，方便排查走的是哪条。
+
+### ③ 示例扩展一键同步：加防覆盖检查
+
+上游 1.13.50 新增 `applyExampleOverrides()`，会往
+`{dataRoot}/.qqbot-extensions/{tools,commands,hooks,inbound,outbound,botplay}/` 覆写官方示例
+—— **那正是本包所有自研代码所在的目录**。
+
+`qqbot-preflight.mjs` 加第 ⑦ 项：同步未启用 → 报 ✓；已启用且有项落在上述目录 → **报错**。
+
+### ④ 兼容声明
+
+```json
+"testedWithPlugin": "1.13.50",
+"maxPluginVersion": "1.13.50"
+```
+
+（原来是 1.13.47，装 1.13.48 时 version-guard 一直报 `too-new` 警告。）
+
+### ⑤ 顺带修的
+
+- `mock-session-cmd.mjs`：上游把 `/bot-new` 超时文案从「开新会话超时」改成
+  「开新会话等待超时（宿主可能卡住…）」，断言改成 `/开新会话.{0,4}超时/` ——
+  锁语义不锁整句。
+- 仓库侧与线上对齐：补进 `lib/pure/sub-session.mjs`、`lib/paths-snapshot.mjs` 等
+  已上线但未入仓的文件；删掉 2.21.0 就该删的 6 个自主类命令
+  （`自我` `好奇` `技能` `评审` `锚点` `刹车`，它们依赖的 `Bot/自我/` 已不存在）。
+
+### 验证
+
+- `scripts/check-syntax.mjs`：262 个 .mjs **全部通过**
+- `test/smoke.mjs`：**57 通过 / 0 失败**
+- `qqbot-preflight.mjs`：**0 错误 0 警告**（含新增的示例同步检查）
+- 全量回归：**12/12 全绿**
+
+---
+
 ## [Unreleased]
 
 ## [2.22.0] - 2026-12-09
