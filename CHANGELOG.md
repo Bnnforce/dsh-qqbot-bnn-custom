@@ -17,6 +17,118 @@
 
 ## [Unreleased]
 
+## [2.20.0] - 2026-12-09
+
+### 一句话：找到「自主系统一直不开子会话」的真根因 —— 调度器传参传错了
+
+> 主人：「自主系统好像还是不开子智能体，然后我发现自主维护的提示词路径不对」。
+
+---
+
+### ① ★ 真根因：调度器给任务传的是**字符串**，不是 env
+
+**实测证据**（`self-create.log`）：
+
+```json
+{
+  "event": "wake-skip",
+  "reason": "no-wakeTo",
+  "envKeys": [],
+  "capsKeys": [],
+  "hasCapsObj": false,
+  "capsWakeToType": "undefined",
+  "envWakeToType": "undefined"
+}
+```
+
+`envKeys: []` —— **env 根本不是对象**。
+
+**追代码发现**：`zz-central-scheduler.mjs:554`
+
+```js
+const ret = await entry.fn(dueInfo.reason);   // ← 传的是字符串 "到间隔"
+```
+
+而所有 hook 的任务执行器签名是 `run(env)` —— 期望拿到 hook env（含 caps/logger/dataRoot）。
+
+**⇒ `env` 实际是 `"到间隔"` 这个字符串**：
+
+- `caps.wakeTo` 拿不到 → 记 `wake-skip reason:"no-wakeTo"`
+- `runDetached` 也拿不到桥 → **永远不开子会话**
+- 所有依赖 env 的能力（caps / logger / dataRoot）**全部失效**
+
+`registerExecutor()` 存的是原始 fn（`reg.set(key, { fn, meta })`），
+没有任何地方做参数转换 —— 所以这个 bug 从调度器上线起就存在。
+
+**修复**：新增 `bindEnv(fn, env)`，在 `registerWithFallback` 注册时把 env 绑进闭包：
+
+```js
+const boundFn = bindEnv(fn, opts.env);
+registerExecutor(runKey, boundFn, opts.meta ?? {});
+```
+
+**验证**（对照实验）：
+
+```
+调度器传 "到间隔"，fn 实际收到: ✅ hook env
+wakeTo 可用: ✅
+对照（未绑定）fn 收到: string — 这正是修复前的状态
+```
+
+> ⚠️ 这个修复影响**所有**用 `registerWithFallback` 的扩展任务
+> （self-create / self-bored / diary / chronicle / roam / autonomy-* 等 20+ 个），
+> 不只是造物。
+
+---
+
+### ② 提示词路径错了（主人指出）
+
+**实测**：`docs/自主造物手册.md` **不存在**
+（`01-运行时/docs` 整个目录都没有）。
+
+真正的手册在 `Bot/自我/我的造物手册.md`。
+
+**同一个仓库里两份提示词用了两种路径，只有一份是对的**：
+
+| 文件 | 原路径 | 状态 |
+|---|---|---|
+| `self-create-task.mjs` | `Bot/自我/我的造物手册.md` | ✅ 对的 |
+| `self-bored-task.mjs` | `Bot/自我/我的造物手册.md` | ✅ 对的 |
+| `autonomy-create-task.mjs` | `docs/自主造物手册.md` | ❌ **不存在** |
+| `autonomy-inbox.mjs` | `docs/自主造物手册.md` | ❌ **不存在** |
+
+已统一改成 `Bot/自我/我的造物手册.md`。
+
+---
+
+### ③ 自主任务的提示词没提子会话
+
+排查发现 4 个自主任务里，只有 2 个提了：
+
+| 任务 | 有子会话指引 |
+|---|---|
+| `self-create`（造物） | ✅ 2 处 |
+| `self-bored`（无聊） | ✅ 2 处 |
+| `autonomy-create`（自主造物） | ❌ **0 处** |
+| `autonomy-inbox`（收件箱） | ❌ **0 处** |
+
+**但现在有了 ① 的修复，这条其实不那么关键了** ——
+因为 env 修好后 `runDetached` 能正常工作，
+`self-create` 会**代码层面**走独立会话，不依赖提示词。
+
+仍然给 `autonomy-inbox` 补了一段说明（它是纯提示词驱动的：
+唤醒后由她在会话里自己判断做什么）。
+
+---
+
+### 验证
+
+- 288 个 `.mjs` 语法全过
+- `test/smoke.mjs` **57/57 通过**
+- 环境绑定对照实验：修复前收到 `string`，修复后收到 hook env
+
+---
+
 ## [2.19.0] - 2026-12-09
 
 ### 一句话：拿真实运行数据做了一次全链路体检，修掉四处「看着在跑、其实没通」

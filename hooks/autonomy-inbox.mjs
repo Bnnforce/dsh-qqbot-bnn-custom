@@ -127,7 +127,14 @@ function renderPrompt(a, dirs) {
     lines.push('（方向卡还没铺。跑 node scripts/init-directions.mjs 可以铺出厂卡。）');
   }
 
-  lines.push('动手前看 docs/自主造物手册.md：评估 → 测试 → 稳定性/性能/安全 → 交付。');
+  // 2026-12-09 修：① 路径 docs/... 不存在，实际在 Bot/自我/... ② 补子会话说明
+  lines.push('动手前看 Bot/自我/我的造物手册.md：评估 → 测试 → 稳定性/性能/安全 → 交付。');
+  lines.push('');
+  lines.push('## 会话选择（重要）');
+  lines.push('这次是**你自己动手干活**（改代码、跑测试、整理文件），');
+  lines.push('用 `session_create` 开**独立会话**做，**不要占用群聊会话** ——');
+  lines.push('群友这时候说话不该排队，过程也不该混进聊天记录。');
+  lines.push('做完把结论带回来说一句就行。');
   return lines.join('\n');
 }
 

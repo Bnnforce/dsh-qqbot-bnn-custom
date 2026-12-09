@@ -90,6 +90,46 @@ export function registerExecutor(runKey, fn, meta = {}) {
   return { ok: true, created: true };
 }
 
+/**
+ * 给执行器包一层：把调度器传进来的 `reason` 字符串换成真正的 env。
+ *
+ * ★★ 2026-12-09 修（主人：「自主系统好像还是不开子智能体」）—— 这是真根因。
+ *
+ * ── 问题 ────────────────────────────────────────────────────────────────
+ *
+ *   调度器第 554 行是 `entry.fn(dueInfo.reason)` —— 传的是**字符串**
+ *   （"到间隔" / "启动补偿…"）。
+ *
+ *   而所有 hook 的任务执行器签名是 `run(env)` —— 期望拿到 **hook env**
+ *   （含 caps / logger / dataRoot）。
+ *
+ *   ⇒ `env` 实际是个字符串 ⇒ `env.caps` 是 undefined ⇒
+ *     - `caps.wakeTo` 拿不到 ⇒ 记 `wake-skip reason:"no-wakeTo"`
+ *     - `runDetached` 也拿不到桥 ⇒ 永远不开子会话
+ *
+ *   实测证据（self-create.log）：
+ *     {"event":"wake-skip","reason":"no-wakeTo","envKeys":[],"capsKeys":[],
+ *      "hasCapsObj":false,"capsWakeToType":"undefined"}
+ *   `envKeys:[]` 就是"env 不是对象"的直接证据。
+ *
+ * ── 修法 ────────────────────────────────────────────────────────────────
+ *
+ *   `registerWithFallback` 手里有 `opts.env`（真实 hook env）。
+ *   注册执行器时包一层，忽略传入的 reason，改用闭包里的 env。
+ *
+ *   不在这里改 `registerExecutor` 本身 —— 因为还有别的调用方
+ *   （比如命令层）可能确实想传自己的参数。
+ *
+ * @param {Function} fn
+ * @param {object} env
+ * @returns {Function}
+ */
+function bindEnv(fn, env) {
+  if (typeof fn !== 'function') return fn;
+  if (!env || typeof env !== 'object') return fn;   // 没有 env 就原样（不制造新的 bug）
+  return () => fn(env);
+}
+
 /** 当前是否有存活的引擎实例（hooks 用来判断要不要降级）。 */
 export function isEngineAlive() {
   try {
@@ -153,7 +193,11 @@ const FALLBACK_WATCHDOG_MS = 60_000;
  * @returns {{ok:boolean, created:boolean}}
  */
 export function registerWithFallback(runKey, fn, opts = {}) {
-  const res = registerExecutor(runKey, fn, opts.meta ?? {});
+  // ★★ 2026-12-09：注册时把 env 绑进闭包。
+  //   调度器执行时传的是 reason 字符串，不是 env —— 不绑的话 run(env) 收到的是字符串。
+  //   详见 bindEnv() 的注释（那里有实测证据）。
+  const boundFn = bindEnv(fn, opts.env);
+  const res = registerExecutor(runKey, boundFn, opts.meta ?? {});
   if (!res.ok) return res;
   const env = opts.env;
   const label = String(opts.label ?? runKey);
