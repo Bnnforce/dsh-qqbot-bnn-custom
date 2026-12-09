@@ -23,7 +23,7 @@
  * ═══════════════════════════════════════════════════════════════════════════
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 // ⚠️ 运行时副本放在 {dataRoot}/.qqbot-extensions/tools/ 下，
@@ -103,6 +103,18 @@ function workspaceRoot() {
 function stateDir() {
   return join(DSH_HOME, 'data', 'dsh-self-restart');
 }
+
+/**
+ * 重启备份保留份数（2026-12-09）。
+ *
+ * 10 份 ≈ 44 MB，足够覆盖「改坏了连着重启几次」的回滚窗口；
+ * 再往前的备份已经没有回滚价值（期间代码/人格早就改过更多轮）。
+ * 可用环境变量 BNN_RESTART_BACKUP_KEEP 覆盖（调试时可设 0 表示不留）。
+ */
+const BACKUP_KEEP = (() => {
+  const n = Number(process.env.BNN_RESTART_BACKUP_KEEP);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 10;
+})();
 
 /** 跑一个命令，失败返回 {ok:false}。 */
 function run(cmd, args, opts = {}) {
@@ -216,6 +228,44 @@ function backup() {
 }
 
 /**
+ * 只保留最近 N 份重启备份（2026-12-09 加）。
+ *
+ * ★ 为什么必须加：
+ *   backup() 原来只生不删。实测 2026-12-01 ~ 12-09 共重启 **164 次**
+ *   ⇒ 164 个 tar、**635 MB** 堆在 /data 主分区（单份 4.4MB，大头是
+ *   Bot/人格/语音样本/*.wav 和 bnnbotbox/lib 源码）。
+ *   它不直接拖慢启动，但吃主分区、加剧本就吃紧的 I/O。
+ *
+ * 策略：按文件名字典序（= 时间序，时间戳是 ISO 化的）留最新 KEEP 份，其余删掉。
+ * 任何一步失败都静默 —— 清理绝不能影响重启主链。
+ *
+ * @returns {{removed:number, kept:number, freed:number}}
+ */
+function pruneBackups(keep = BACKUP_KEEP) {
+  const out = { removed: 0, kept: 0, freed: 0 };
+  try {
+    const dir = stateDir();
+    if (!existsSync(dir)) return out;
+    const tars = readdirSync(dir)
+      .filter((f) => f.startsWith('restart-') && f.endsWith('.tar'))
+      .sort(); // ISO 时间戳前缀 ⇒ 字典序即时间序
+    out.kept = tars.length;
+    if (tars.length <= keep) return out;
+    for (const f of tars.slice(0, tars.length - keep)) {
+      const p = join(dir, f);
+      try {
+        const sz = statSync(p).size;
+        rmSync(p, { force: true });
+        out.removed += 1;
+        out.freed += sz;
+        out.kept -= 1;
+      } catch { /* 单个删失败不影响其它 */ }
+    }
+  } catch { /* 清理失败绝不影响重启 */ }
+  return out;
+}
+
+/**
  * 启动独立的延迟重启脚本（脱离引擎进程树）。
  */
 function scheduleRestart(delaySec = 3) {
@@ -289,6 +339,12 @@ export default {
     if (!bk.ok) {
       return { ok: false, msg: `备份失败（${bk.err}），不敢重启。`, stages: { syntax, load, backup: bk } };
     }
+    // ③b 只保留最近 N 份（2026-12-09 加：原来只生不删，攒了 164 份 / 635MB）
+    const pruned = pruneBackups();
+    if (pruned.removed > 0) {
+      bk.pruned = pruned;
+      bk.note = `已清理 ${pruned.removed} 份旧备份（释放 ${(pruned.freed / 1024 / 1024).toFixed(1)} MB），现存 ${pruned.kept} 份`;
+    }
 
     // ④ 写意图
     try {
@@ -315,3 +371,12 @@ export default {
     };
   },
 };
+
+/**
+ * 仅供测试的入口（2026-12-09）。
+ *
+ * 工具本体是 default 导出（宿主按 { name, description, parameters, run } 取用），
+ * 但 pruneBackups()（备份保留上限）必须能被回归覆盖 —— 它删的是真文件，
+ * 光靠"重启一次看看"验证不了边界。这里只暴露纯函数，不改变工具的对外契约。
+ */
+export const __test = { pruneBackups, backup, stateDir, BACKUP_KEEP };
