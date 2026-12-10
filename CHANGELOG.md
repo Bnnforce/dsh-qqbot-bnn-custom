@@ -15,6 +15,40 @@
 
 ---
 
+## [2.25.0] - 2026-12-10
+
+### 一句话：日记的 llm 路由补兜底 + 探针降噪
+
+### ① 补 `routeFromModelDefault()` 兜底路由
+
+`diary-diag.log` 里 `no-route` 出现 **46 次**：有 llm 服务，但
+`resolveDefaultRoute()` 返回空（它走远程 typert 调用，实测会返回空或抛错）。
+
+编年史那边（`lib/pure/llm-call.mjs`）**早有这层兜底**，日记这边漏了 ——
+所以同一个进程里会出现「编年史写得出、日记写不出」的怪现象。
+
+现在对齐：`resolveDefaultRoute()` 为空时回落读 `model-default.json`
+（主人在那儿配的 provider/model 本来就是生效的默认模型）。
+
+### ② 环境探针改成调试开关控制
+
+`hooks/diary-task.mjs` 里那段 `diary-env-probe.log` 探针是 2026-11-26 排查用的，
+每 5 分钟无条件落一行。根因已定位（bnnbotbox 的 llm 桥挂载时机太早），
+改到 `DSH_BNNBOTBOX_DEBUG=1` 后面。
+
+### 根因不在本包
+
+真正让日记一个月写不出的是 **bnnbotbox 3.24.0** 的 llm 全局桥问题：
+它 apply 时 llm 还没就绪，于是永久性没挂桥。已改为惰性 getter。
+本包这两处是「即使桥好了也不该踩的坑」。
+
+### 验证
+
+- `node --check` 全过
+- 需重启 DSH 生效
+
+---
+
 ## [2.24.0] - 2026-12-09
 
 ### 一句话：把「群友小传」拉回来，但这次带着开关和时效

@@ -177,24 +177,27 @@ export async function checkAndWrite(env, now = new Date()) {
     //   不是 env 本身。这里传 env.ctx，llm.mjs 里还有一层下钻兜底。
     let content = null;
     try {
-      // ★ 2026-11-26 诊断：记录 env 真实形状，定位「no-llm」为何持续失败。
-      try {
-        const { appendFileSync: _ap, mkdirSync: _mk } = await import('node:fs');
-        const { join: _j } = await import('node:path');
-        const { EXT_DATA: _ed } = await import('../lib/pack-paths.mjs');
-        _mk(_ed, { recursive: true });
-        _ap(_j(_ed, 'diary-env-probe.log'), JSON.stringify({
-          at: new Date().toISOString(),
-          envType: typeof env,
-          envKeys: env && typeof env === 'object' ? Object.keys(env).slice(0, 25) : [],
-          hasEnvCtx: Boolean(env?.ctx),
-          ctxType: typeof env?.ctx,
-          ctxKeys: env?.ctx && typeof env.ctx === 'object' ? Object.keys(env.ctx).slice(0, 25) : [],
-          ctxHasGet: typeof env?.ctx?.get === 'function',
-          capsHasKernel: Boolean(env?.caps?.kernel),
-          capsKernelGet: typeof env?.caps?.kernel?.get === 'function',
-        }) + '\n', 'utf8');
-      } catch { /* 探针失败不影响主流程 */ }
+      // 2026-11-26 的调查探针。2026-12-10 起改为**只在调试开关下写** ——
+      //   根因已定位（llm 桥 apply 时机太早），探针每 5 分钟落一行纯属噪音。
+      if (process.env.DSH_BNNBOTBOX_DEBUG === '1') {
+        try {
+          const { appendFileSync: _ap, mkdirSync: _mk } = await import('node:fs');
+          const { join: _j } = await import('node:path');
+          const { EXT_DATA: _ed } = await import('../lib/pack-paths.mjs');
+          _mk(_ed, { recursive: true });
+          _ap(_j(_ed, 'diary-env-probe.log'), JSON.stringify({
+            at: new Date().toISOString(),
+            envType: typeof env,
+            envKeys: env && typeof env === 'object' ? Object.keys(env).slice(0, 25) : [],
+            hasEnvCtx: Boolean(env?.ctx),
+            ctxType: typeof env?.ctx,
+            ctxKeys: env?.ctx && typeof env.ctx === 'object' ? Object.keys(env.ctx).slice(0, 25) : [],
+            ctxHasGet: typeof env?.ctx?.get === 'function',
+            capsHasKernel: Boolean(env?.caps?.kernel),
+            capsKernelGet: typeof env?.caps?.kernel?.get === 'function',
+          }) + '\n', 'utf8');
+        } catch { /* 探针失败不影响主流程 */ }
+      }
       content = await generateDiary({ ctx: env?.ctx ?? env, persona, events, meta: { date, timeoutMs: 20_000 } });
     } catch { content = null; }
       // ★★ 2026-11-26 架构修正（真根因）：扩展 hook 的 ctx 够不到 llm。
