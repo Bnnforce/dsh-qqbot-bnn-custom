@@ -15,6 +15,46 @@
 
 ---
 
+## [2.27.0] - 2026-12-10
+
+### 一句话：删掉唯一一个「结构上不可能有数据」的指令 —— `/翻收藏`
+
+### 判定依据（不是"没人用"，是"永远用不了"）
+
+`lib/group-badge/collection.mjs` 导出了 `addToCollection` / `shouldCollect`，
+但**全仓库没有任何地方调用它们**（唯一引用它的 `commands/翻收藏.mjs` 只读了 `readCollection`）。
+⇒ 收藏夹永远不会写入 ⇒ `/翻收藏` 永远输出「还没有收藏」。
+
+- 数据目录 `{EXT_DATA}/collection` **从未创建**
+- 消息档案 24 天内没有任何收藏痕迹
+- 单元测试测的是「库函数」，不是「功能被接上」
+
+### 删了什么
+
+- `commands/翻收藏.mjs`
+- `lib/group-badge/collection.mjs`
+- 测试同步：`mock-group-badge` 去掉 B13 收藏夹块、`mock-r7-e2e-commands` 去掉翻收藏用例、
+  `mock-r8-logrotate` 去掉 collection 数据文件条目
+
+### 盘点中确认**不是死功能**的（都保留）
+
+| 指令 | 证据 |
+|---|---|
+| `/群友生日查询` | 21 份生日档 |
+| `/徽章` | msg-archive 622 条消息（> MIN_SAMPLES 50） |
+| `/成长` | persona-evolution metrics 15 期 |
+| `/群史` | group-chronicle 有 chronicle.md + events.jsonl |
+| `/黑话` | 两组已确认黑话 + 候选 |
+| `/抽签` `/签到` `/骰子` `/猜拳` `/结缘` | 24 天积分账本：fortune 27 / checkin 9 / dice 32 / rps 11 / pairing 4 |
+| `/抽奖` | 功能可用但**零使用**（账本无 spend 记录）——保留，属设计内的积分出口 |
+| `/去年今天` | 存档只到 12-01，近一年内必然为空 —— 保留，属长线功能 |
+
+### 验证
+
+- 全量回归 12/12、mock 119/119
+- 需重启 DSH 生效
+
+---
 ## [2.26.0] - 2026-12-10
 
 ### 一句话：唤醒抽奖 / 人格观察 / 无聊自主 三条任务链整体删除
