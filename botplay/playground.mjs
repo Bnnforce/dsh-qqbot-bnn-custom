@@ -17,7 +17,6 @@
  *     · 随心配（pairing）—— 随语音归档下线
  *     · 小店（shop）   —— 同上（2026-12-06 已彻底删除，不再恢复）
  *   新增的：
- *     · 唤醒抽奖（wake-lottery）
  *     · 人格切换（persona-switch）
  *   ⇒ GAMES 是**唯一真相源**，加/删玩法只改这一处。
  *
@@ -52,7 +51,6 @@ export const GAMES = [
   { key: 'rps', eventId: 'rps', label: '✊ 猜拳', desc: '每天 5 次，赢 +2 / 输 −1', tag: '积分', earning: true },
   { key: 'dice', eventId: 'dice', label: '🎲 骰子', desc: '每天 5 次，每次 +1', tag: '积分', earning: true },
   { key: 'pairing', eventId: 'pairing', label: '💞 结缘', desc: '每天前 3 次给分，最多 +20', tag: '积分', earning: true },
-  { key: 'lottery', eventId: 'wake-lottery', label: '🎁 唤醒抽奖', desc: '她留了盒子才能抽，有积分奖', tag: '积分', earning: true },
   { key: 'board', eventId: 'points-board', label: '📊 排行榜', desc: '看本群谁分最多', tag: '积分', earning: false },
   // ── 工具（不涉及积分）──
   { key: 'calendar', eventId: 'calendar', label: '🗓 日历', desc: '公历、农历、节气', tag: '工具', earning: false },

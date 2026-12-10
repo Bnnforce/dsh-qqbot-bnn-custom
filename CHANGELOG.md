@@ -15,6 +15,53 @@
 
 ---
 
+## [2.26.0] - 2026-12-10
+
+### 一句话：唤醒抽奖 / 人格观察 / 无聊自主 三条任务链整体删除
+
+主人 2026-12-10 定：**关掉的任务不留残留代码**。
+
+### 删了什么
+
+**唤醒抽奖（wake-lottery）** —— 一个多月从未触发（默认 enabled:false、无 config.json、
+数据目录从未创建、抽奖记录 0）：
+- `hooks/wake-lottery.mjs`
+- `lib/wake-lottery/`（整个目录：core/store/config/atlas/narrate/index/prizes）
+- `botplay/wake-lottery.mjs`（卡片）
+- `commands/唤醒抽奖.mjs`、`commands/抽.mjs`
+- `tools/wake_lottery_card.mjs`
+- `lib/io/botplay-events.mjs` 里的事件登记
+- `botplay/playground.mjs` 里的玩法入口
+- `人格/规则/30-工具能力.md` 里「发抽奖卡片 → wake_lottery_card」一行
+  （规则每轮全文注入，不删她会调用不存在的工具）
+
+**人格观察（persona-observation）**：
+- `hooks/persona-observation-task.mjs`、`lib/persona-observation/`
+
+**无聊自主（self-bored）**：
+- `hooks/self-bored-task.mjs`
+
+### 没动的
+
+- `commands/抽奖.mjs`（积分抽奖 30 分，R5.1）—— 独立功能，走 `lib/points/outlets`，
+  与被删的唤醒抽奖无关
+- `commands/抽签.mjs`（抽签卡片）—— 独立
+- `lib/peer-id.mjs` 的 `wake-log.jsonl` —— **跨 hook 共用**（roam/birthday/heartbeat 都写），
+  不是 self-bored 私有
+
+### 测试同步
+
+删除 6 个测已删模块的测试（mock-wakelottery-* ×5、mock-persona-observation）；
+修 `mock-roam-safemod`（模块数 11→10）、`mock-card-theme`（卡片清单去掉 wake-lottery）。
+
+### 验证
+
+- preflight 0 错误（任务中心 29 → 25 条）
+- 全量回归 12/12、mock 全过
+- 需重启 DSH 生效
+
+---
+
 ## [2.25.0] - 2026-12-10
 
 ### 一句话：日记的 llm 路由补兜底 + 探针降噪
