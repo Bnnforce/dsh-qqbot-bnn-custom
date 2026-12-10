@@ -562,7 +562,6 @@ export async function run(env) {
      *
      *   第一版把 `HIGH_FREQ_TASK_MS` 从 10s 提到 60s，想压掉 persona-from-file 的噪音。
      *   **但那是把三个任务一起压了**：
-     *     · ext-memewiki-adapter (30s)  571 start / 570 ok  ← 每轮都在真干活
      *     · ext-version-guard    (60s)  286 start / 286 ok  ← 每轮都在真干活
      *   这两个任务的 start 行有诊断价值（「崩溃时能看出最后在跑哪个」），
      *   压掉是错的 —— 降噪只该针对**真的在空转**的任务。
@@ -572,7 +571,6 @@ export async function run(env) {
      *
      *   判断依据（2026-12-07 实测）：
      *     ext-persona-from-file  552 次里 **0 次 ok** → 加名单
-     *     ext-memewiki-adapter   570/571 是 ok      → 不加
      *     ext-version-guard      286/286 是 ok      → 不加
      */
     const SILENT_START_TASKS = new Set([
