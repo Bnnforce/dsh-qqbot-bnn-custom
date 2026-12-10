@@ -15,6 +15,49 @@
 
 ---
 
+## [2.28.0] - 2026-12-10
+
+### 一句话：清掉 12 个死代码文件（历史改动留下的孤儿）
+
+### 判定方法（不是"看着没用"）
+
+从入口出发做**可达性分析**（hooks/commands/tools/botplay/inbound/outbound/scripts/test），
+解析所有相对 import 与 `${EXT_ROOT}/lib/xxx.mjs` 模板路径，BFS 后不可达即死。
+再对每个候选做**全仓 + 测试目录 + 运维工具**的精确引用复核。
+
+### 删除（12 个，均无任何活引用）
+
+| 文件 | 原用途 | 为什么死 |
+|---|---|---|
+| `lib/curiosity.mjs` | 好奇队列 R9 | 无任何 import |
+| `lib/io/botplay-events.mjs` | botplay 事件模板 | 已被 `botplay-sync` + 运行时 json 取代 |
+| `lib/io/pairing.mjs` | 结缘旧 IO 层 | 被 card-kit 取代 |
+| `lib/io/random-image.mjs` | 来张图旧 IO 层 | 被 card-kit 取代 |
+| `lib/memo-freshness.mjs` | 备忘时效 | 零消费者（其逻辑已并入 people-memo/store） |
+| `lib/paths-manager.mjs` | 路径管理旧版 | 无引用 |
+| `lib/paths-snapshot.mjs` | 路径快照 | 无引用 |
+| `lib/pure/deps.mjs` | silk-wasm 依赖解析 | 语音归档后成孤儿 |
+| `lib/pure/sub-session.mjs` | 子会话 | 无引用 |
+| `lib/pure/survival-bridge.mjs` | 生存桥 | 无引用 |
+| `lib/group-badge/coincidence.mjs` | 巧合/小规矩 | 徽章命令只用 compute.mjs |
+| `lib/memoir/narrate.mjs` | 回忆录模板改写 | 已被 LLM 生成方案取代 |
+
+### 特意保留
+
+`lib/slang/extract.mjs` —— 运行时零引用，但**运维工具 `维护/05-工具/gen-slang-candidates.mjs` 依赖它**（离线生成黑话候选）。不是死代码。
+
+### 测试同步
+
+- `mock-group-badge`：删 coincidence 用例（B7~B12），保留徽章 B2~B6
+- `mock-memoir-narrate`：整删（只测已删的 memoir/narrate）
+
+### 验证
+
+- preflight 0 错误、无 import 断链
+- 全量回归 12/12
+
+---
+
 ## [2.27.0] - 2026-12-10
 
 ### 一句话：删掉唯一一个「结构上不可能有数据」的指令 —— `/翻收藏`
